@@ -57,14 +57,27 @@ in `.env`).
 ## Usage
 
 ```bash
-uv run vg produce --topic "How a Kalman filter works"
-uv run vg research --topic "How a Kalman filter works"
-uv run vg render  --job-id <job-id>
-uv run vg voice   --job-id <job-id>
+# Full pipeline: topic → final.mp4 (includes both human approval gates)
+uv run vg produce  --topic "How a Kalman filter works"
+
+# Or run the pipeline one stage at a time, reusing a job's artifacts:
+uv run vg research --topic "How a Kalman filter works"  # creates a new job
+uv run vg render   --job-id <job-id>                    # generate + render the silent video
+uv run vg voice    --job-id <job-id>                    # synthesize the voiceover
+uv run vg assemble --job-id <job-id>                    # mux video + voiceover → final.mp4
 ```
 
 Each run writes all intermediate artifacts under `artifacts/<job_id>/`, so
-expensive stages can be inspected and resumed.
+expensive stages can be inspected and resumed. The per-stage commands pick up
+where a previous run left off: each reuses the upstream artifacts already on
+disk (and stops with a clear message naming any that are missing or invalid)
+rather than regenerating them. `assemble` muxes the already-rendered silent
+video with the generated voiceover and validates the result; because those
+inputs were approved when they were produced, it runs no additional gate.
+
+Narration is rewritten into a natural, spoken script (with source citations
+removed) before it is sent to the TTS voice, and the animation is paced toward
+the narration length so the two stay in sync at assembly time.
 
 ## Testing
 

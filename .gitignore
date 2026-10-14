@@ -12,3 +12,7 @@ wheels/
 # Application Related
 .env
 artifacts/**
+
+# macOS
+.DS_Store
+.hypothesis/

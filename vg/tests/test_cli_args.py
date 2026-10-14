@@ -40,19 +40,19 @@ def test_module_imports_and_exposes_cli_surface() -> None:
     """``import vg.main`` works and exposes the parser + run_* entry points."""
     assert callable(main.build_parser)
     assert callable(main.main)
-    for name in ("run_produce", "run_research", "run_render", "run_voice"):
+    for name in ("run_produce", "run_research", "run_render", "run_voice", "run_assemble"):
         assert callable(getattr(main, name))
 
 
-def test_build_parser_exposes_four_commands() -> None:
-    """The parser defines exactly produce/research/render/voice (Req 7.1)."""
+def test_build_parser_exposes_all_commands() -> None:
+    """The parser defines produce/research/render/voice/assemble (Req 7.1)."""
     parser = main.build_parser()
     # The single sub-parsers action holds the registered command choices.
     choices: set[str] = set()
     for action in parser._actions:  # noqa: SLF001 - introspection in a test
         if hasattr(action, "choices") and action.choices:
             choices.update(action.choices)
-    assert {"produce", "research", "render", "voice"} <= choices
+    assert {"produce", "research", "render", "voice", "assemble"} <= choices
 
 
 # --------------------------------------------------------------------------- #
@@ -67,7 +67,9 @@ def spies(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     Returns a dict mapping command name -> list of recorded argument values, so
     a test can assert both WHETHER a run_* was reached and WITH WHAT value.
     """
-    recorded: dict[str, list] = {"produce": [], "research": [], "render": [], "voice": []}
+    recorded: dict[str, list] = {
+        "produce": [], "research": [], "render": [], "voice": [], "assemble": [],
+    }
 
     def make(name: str):
         # main() dispatches run_*(value, config): the spy records the value and
@@ -82,6 +84,7 @@ def spies(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     monkeypatch.setattr(main, "run_research", make("research"))
     monkeypatch.setattr(main, "run_render", make("render"))
     monkeypatch.setattr(main, "run_voice", make("voice"))
+    monkeypatch.setattr(main, "run_assemble", make("assemble"))
     return recorded
 
 
@@ -92,6 +95,7 @@ def spies(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
         ("research", "--topic", "TLS handshake"),
         ("render", "--job-id", "20250514T101233Z-tcp"),
         ("voice", "--job-id", "20250514T101233Z-tls"),
+        ("assemble", "--job-id", "20250514T101233Z-mux"),
     ],
 )
 def test_valid_command_dispatches_to_run_fn(
@@ -135,7 +139,7 @@ def test_topic_command_rejects_empty_and_whitespace(
     assert all(calls == [] for calls in spies.values())
 
 
-@pytest.mark.parametrize("command", ["render", "voice"])
+@pytest.mark.parametrize("command", ["render", "voice", "assemble"])
 def test_job_id_command_requires_job_id_missing(
     spies: dict[str, list], command: str
 ) -> None:
@@ -146,7 +150,7 @@ def test_job_id_command_requires_job_id_missing(
     assert all(calls == [] for calls in spies.values())
 
 
-@pytest.mark.parametrize("command", ["render", "voice"])
+@pytest.mark.parametrize("command", ["render", "voice", "assemble"])
 @pytest.mark.parametrize("bad", ["", "   ", "\t\n"])
 def test_job_id_command_rejects_empty_and_whitespace(
     spies: dict[str, list], command: str, bad: str
