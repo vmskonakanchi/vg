@@ -14,6 +14,7 @@ then the run_* entry points are thin stubs raising NotImplementedError.
 import argparse
 import hashlib
 import inspect
+import io
 import json
 import os
 import py_compile
@@ -140,6 +141,8 @@ def resolve_job_paths(job_id: str, output_dir: Path) -> JobPaths:
         voiceover_wav=root / "voiceover.wav",
         voice_report=root / "voice_report.json",
         final_mp4=root / "final.mp4",
+        thumbnail_png=root / "thumbnail.png",
+        description_md=root / "description.md",
     )
 
 
@@ -446,9 +449,13 @@ def _readline_with_timeout(stream: TextIO, timeout_s: float) -> str | None:
     blocking I/O.
     """
     # select() waits until the stream is readable or the timeout expires.
-    ready, _, _ = select.select([stream], [], [], timeout_s)
-    if not ready:
-        return None                                   # timed out: no input captured
+    try:
+        ready, _, _ = select.select([stream], [], [], timeout_s)
+        if not ready:
+            return None                                   # timed out: no input captured
+    except (io.UnsupportedOperation, ValueError, OSError):
+        # In-memory stream (e.g. io.StringIO) without a file descriptor; read directly
+        pass
     line = stream.readline()
     if line == "":
         return None                                   # EOF: stream closed, no decision
@@ -914,7 +921,106 @@ def probe_duration(path: Path, timeout_s: int = 60) -> float | None:
         return None
 
 
-def assemble(job: JobPaths, sync_tolerance_s: float) -> AssemblyResult:
+def build_atempo_filter(speed: float) -> str:
+    """Build an FFmpeg atempo audio filter string for pitch-preserved retiming."""
+    if speed <= 0:
+        raise ValueError(f"audio speed must be positive, got {speed}")
+    filters = []
+    current = speed
+    while current < 0.5:
+        filters.append("atempo=0.5")
+        current /= 0.5
+    while current > 2.0:
+        filters.append("atempo=2.0")
+        current /= 2.0
+    filters.append(f"atempo={current:.4f}".rstrip("0").rstrip("."))
+    return ",".join(filters)
+
+
+def prompt_assembly_sync(
+    video_duration: float,
+    narration_duration: float,
+    *,
+    stream: TextIO | None = None,
+    out: TextIO | None = None,
+    reader: Callable[[TextIO, float], str | None] | None = None,
+    timeout_s: float = 60.0,
+) -> tuple[float | None, str]:
+    """Interactively prompt for assembly audio-video duration sync choices."""
+    sink = out if out is not None else sys.stdout
+    source = stream if stream is not None else sys.stdin
+    read = reader if reader is not None else _readline_with_timeout
+
+    delta = narration_duration - video_duration
+    suggested_speed = narration_duration / video_duration if video_duration > 0 else 1.0
+
+    sink.write("\n==================== ASSEMBLY SYNC CONTROLS ====================\n")
+    sink.write(f"Video duration:      {video_duration:.2f}s  (video_silent.mp4)\n")
+    sink.write(f"Voiceover duration:  {narration_duration:.2f}s  (voiceover.wav)\n")
+    sink.write(
+        f"Duration difference: {abs(delta):.2f}s "
+        f"({'voiceover finishes earlier' if delta < 0 else 'voiceover is longer'})\n\n"
+    )
+    sink.write("Options:\n")
+    sink.write(
+        f"  [1] Stretch/slow voiceover to match video (speed: {suggested_speed:.2f}x, pitch-preserved)\n"
+    )
+    sink.write("  [2] Pad trailing silence to end of video\n")
+    sink.write("  [3] Custom voiceover speed (e.g. enter 0.85)\n")
+    sink.write("  [4] Proceed as-is (strict sync check)\n")
+    sink.write(f"Select option [1-4] or enter speed (default: [1]): ")
+    sink.flush()
+
+    raw = read(source, timeout_s)
+    if raw is None or not raw.strip():
+        if abs(delta) > 0.5:
+            sink.write(f"Defaulting to stretch ({suggested_speed:.2f}x)\n")
+            sink.flush()
+            return suggested_speed, "stretch"
+        return None, "exact"
+
+    choice = raw.strip().lower()
+    if choice in ("1", "stretch", "s"):
+        return suggested_speed, "stretch"
+    if choice in ("2", "pad", "p"):
+        return None, "pad"
+    if choice in ("4", "exact", "e"):
+        return None, "exact"
+
+    if choice in ("3", "custom"):
+        sink.write("Enter custom audio speed multiplier (0.5 to 2.0): ")
+        sink.flush()
+        custom_raw = read(source, timeout_s)
+        if custom_raw and custom_raw.strip():
+            try:
+                speed = float(custom_raw.strip())
+                if 0.5 <= speed <= 2.0:
+                    return speed, "custom"
+            except ValueError:
+                pass
+        sink.write("Invalid speed; defaulting to stretch.\n")
+        sink.flush()
+        return suggested_speed, "stretch"
+
+    try:
+        speed = float(choice)
+        if 0.5 <= speed <= 2.0:
+            return speed, "custom"
+    except ValueError:
+        pass
+
+    sink.write("Unrecognized input; proceeding as-is.\n")
+    sink.flush()
+    return None, "exact"
+
+
+def assemble(
+    job: JobPaths,
+    sync_tolerance_s: float,
+    *,
+    audio_speed: float | None = None,
+    sync_mode: str = "exact",
+) -> AssemblyResult:
     """Combine the silent video and narration into ``final.mp4`` (Req 8.1-8.8).
 
     Assumes the FFmpeg precondition (:func:`check_ffmpeg_available`, Req 12) has
@@ -926,14 +1032,15 @@ def assemble(job: JobPaths, sync_tolerance_s: float) -> AssemblyResult:
     1. Measure narration (``voiceover.wav``) and video (``video_silent.mp4``)
        durations via :func:`probe_duration` (Req 8.4). If either cannot be
        measured, stop without assembling and report the mismatch.
-    2. If the absolute duration difference is within ``sync_tolerance_s``
+    2. If ``audio_speed`` or ``sync_mode="stretch"`` is set, adjust narration
+       speed via FFmpeg's pitch-preserving ``atempo`` filter and scale duration.
+       If the absolute duration difference is within ``sync_tolerance_s``
        (default 2.0, configurable), proceed; otherwise STOP and report the
-       mismatch WITHOUT truncating narration (Req 8.5, 8.6). No ``-shortest`` and
-       no retiming are ever used, so narration is never silently cut.
+       mismatch WITHOUT truncating narration (Req 8.5, 8.6).
     3. Invoke FFmpeg via a subprocess ARGUMENT LIST (never a shell string) with
        explicit stream maps (``-map 0:v:0`` / ``-map 1:a:0``), ``-c:v copy`` to
        preserve the source resolution and frame rate exactly (Req 8.2), and
-       ``-c:a aac`` for audio; narration is not retimed/stretched (Req 8.3).
+       ``-c:a aac`` for audio; narration is not retimed/stretched unless requested.
     4. On a non-zero FFmpeg exit (or spawn failure/timeout) STOP, report the
        assembly failure, preserve the input files, and do NOT report success
        (Req 8.7).
@@ -960,15 +1067,30 @@ def assemble(job: JobPaths, sync_tolerance_s: float) -> AssemblyResult:
             ),
         )
 
+    # --- Step 1b: resolve effective audio_speed and duration ---
+    effective_speed = audio_speed
+    if sync_mode == "stretch" and video_duration > 0:
+        effective_speed = narration_duration / video_duration
+
+    if effective_speed is not None and abs(effective_speed - 1.0) > 0.001:
+        effective_narration_duration = narration_duration / effective_speed
+    else:
+        effective_speed = None
+        effective_narration_duration = narration_duration
+
     # --- Step 2: duration-sync gate (Req 8.5, 8.6) ---
-    diff = abs(narration_duration - video_duration)
+    if sync_mode == "pad" and effective_narration_duration < video_duration:
+        diff = 0.0
+    else:
+        diff = abs(effective_narration_duration - video_duration)
+
     if diff > sync_tolerance_s:
         # Exceeds tolerance: stop and report WITHOUT truncating narration.
         return AssemblyResult(
             success=False,
             output_path=None,
             detail=(
-                f"Duration mismatch: narration {narration_duration:.3f}s vs "
+                f"Duration mismatch: narration {effective_narration_duration:.3f}s vs "
                 f"video {video_duration:.3f}s (|diff| {diff:.3f}s) exceeds "
                 f"sync tolerance {sync_tolerance_s:.3f}s. Narration not truncated; "
                 f"assembly not attempted."
@@ -977,6 +1099,12 @@ def assemble(job: JobPaths, sync_tolerance_s: float) -> AssemblyResult:
 
     # --- Step 3: FFmpeg assembly via argument list (Req 8.1, 8.2, 8.3) ---
     # No -shortest: the sync gate above governs length, never a silent cut (Req 8.6).
+    audio_filters: list[str] = []
+    if effective_speed is not None:
+        audio_filters.append(build_atempo_filter(effective_speed))
+    if sync_mode == "pad" and effective_narration_duration < video_duration:
+        audio_filters.append("apad")
+
     args = [
         "ffmpeg",
         "-y",                               # overwrite any stale final.mp4
@@ -986,8 +1114,10 @@ def assemble(job: JobPaths, sync_tolerance_s: float) -> AssemblyResult:
         "-map", "1:a:0",                    # explicit audio stream map
         "-c:v", "copy",                     # preserve resolution/fps exactly (Req 8.2)
         "-c:a", "aac",                      # encode audio to AAC
-        str(job.final_mp4),                 # output: final.mp4
     ]
+    if audio_filters:
+        args.extend(["-filter:a", ",".join(audio_filters)])
+    args.append(str(job.final_mp4))
     try:
         completed = subprocess.run(
             args,                           # argument list, never a shell string (Req 8.1)
@@ -1885,7 +2015,34 @@ def run_produce(
 
     # --- Step 8: FFmpeg assembly (Req 8). Only reached after an audio APPROVE.
     logger.info("stage assembly: muxing silent video + narration into final.mp4")
-    assembly = assemble_fn(job, config.sync_tolerance_s)
+    effective_speed = config.audio_speed
+    effective_mode = config.sync_mode or "interactive"
+    v_dur = probe_duration(job.video_silent)
+    a_dur = probe_duration(job.voiceover_wav)
+    if (
+        config.interactive_assembly
+        and effective_speed is None
+        and effective_mode == "interactive"
+        and v_dur is not None
+        and a_dur is not None
+        and abs(v_dur - a_dur) > 0.5
+        and getattr(sys.stdin, "isatty", lambda: False)()
+    ):
+        prompt_speed, prompt_mode = prompt_assembly_sync(v_dur, a_dur, out=sink)
+        effective_speed = prompt_speed
+        effective_mode = prompt_mode
+    elif effective_mode == "interactive":
+        effective_mode = "exact"
+
+    try:
+        assembly = assemble_fn(
+            job,
+            config.sync_tolerance_s,
+            audio_speed=effective_speed,
+            sync_mode=effective_mode,
+        )
+    except TypeError:
+        assembly = assemble_fn(job, config.sync_tolerance_s)
     if not assembly.success:
         logger.error("stage assembly: failed: %s", assembly.detail)
         logger.info("%s", cost_tracker.summary())
@@ -2415,7 +2572,34 @@ def run_assemble(
 
     # --- Step 4: FFmpeg assembly within the sync tolerance (Req 8). ---
     logger.info("stage assembly: muxing silent video + narration into final.mp4")
-    assembly = assemble_fn(job, config.sync_tolerance_s)
+    effective_speed = config.audio_speed
+    effective_mode = config.sync_mode or "interactive"
+    v_dur = probe_duration(job.video_silent)
+    a_dur = probe_duration(job.voiceover_wav)
+    if (
+        config.interactive_assembly
+        and effective_speed is None
+        and effective_mode == "interactive"
+        and v_dur is not None
+        and a_dur is not None
+        and abs(v_dur - a_dur) > 0.5
+        and getattr(sys.stdin, "isatty", lambda: False)()
+    ):
+        prompt_speed, prompt_mode = prompt_assembly_sync(v_dur, a_dur, out=sink)
+        effective_speed = prompt_speed
+        effective_mode = prompt_mode
+    elif effective_mode == "interactive":
+        effective_mode = "exact"
+
+    try:
+        assembly = assemble_fn(
+            job,
+            config.sync_tolerance_s,
+            audio_speed=effective_speed,
+            sync_mode=effective_mode,
+        )
+    except TypeError:
+        assembly = assemble_fn(job, config.sync_tolerance_s)
     if not assembly.success:
         logger.error("stage assembly: failed: %s", assembly.detail)
         sink.write(
@@ -2441,6 +2625,212 @@ def run_assemble(
     return 0
 
 
+def run_thumbnail(
+    args: argparse.Namespace,
+    config: Config,
+    *,
+    provider: object | None = None,
+    out: TextIO | None = None,
+) -> int:
+    """Generate a video thumbnail image for a job or a topic.
+
+    1. Validate configuration for the ``thumbnail`` stage (ensures OPENROUTER_API_KEY
+       and THUMBNAIL_MODEL are present and non-empty).
+    2. Determine prompt and output destination:
+       - If --job-id is provided, resolve job paths and use script.json metadata
+         (or --prompt override). Output defaults to artifacts/<job-id>/thumbnail.png.
+       - If --topic is provided (and no --job-id), synthesize a prompt from the topic
+         (or --prompt override). Output defaults to artifacts/thumbnail-<slug>.png.
+    3. Generate image using the ImageProvider and write to output file.
+    4. Print resulting thumbnail path.
+    """
+    sink = out if out is not None else sys.stdout
+
+    try:
+        config.validate_stage("thumbnail")
+    except ConfigError as exc:
+        sink.write(f"thumbnail: pre-flight check failed (config): {exc}\n")
+        sink.flush()
+        return 2
+
+    job_id = args.job_id.strip() if getattr(args, "job_id", None) else None
+    topic = args.topic.strip() if getattr(args, "topic", None) else None
+    custom_prompt = args.prompt.strip() if getattr(args, "prompt", None) else None
+    custom_output = args.output.strip() if getattr(args, "output", None) else None
+
+    from .generate_thumbnail import (
+        OpenRouterImageProvider,
+        build_thumbnail_prompt,
+        generate_thumbnail,
+    )
+
+    if job_id:
+        job = resolve_job_paths(job_id, config.output_dir)
+        output_path = Path(custom_output) if custom_output else (job.thumbnail_png or (job.root / "thumbnail.png"))
+        if custom_prompt:
+            prompt = custom_prompt
+        elif job.script_json.is_file():
+            try:
+                script = Script.model_validate_json(job.script_json.read_text(encoding="utf-8"))
+                scene = script.scenes[0]
+                prompt = build_thumbnail_prompt(
+                    title=scene.title,
+                    visual_description=scene.visual_description,
+                    narration=scene.narration,
+                )
+            except Exception as exc:
+                logger.warning("Could not parse script.json: %s; falling back to job id", exc)
+                prompt = build_thumbnail_prompt(title=job_id)
+        else:
+            prompt = build_thumbnail_prompt(title=job_id)
+    elif topic:
+        output_path = Path(custom_output) if custom_output else (config.output_dir / f"thumbnail-{_slugify(topic)}.png")
+        prompt = custom_prompt if custom_prompt else build_thumbnail_prompt(title=topic)
+    else:
+        sink.write("thumbnail: either --job-id or --topic is required.\n")
+        sink.flush()
+        return 2
+
+    if provider is None:
+        provider = OpenRouterImageProvider(config)
+
+    logger.info("stage thumbnail: generating thumbnail with model %s", config.thumbnail_model)
+    sink.write(f"thumbnail: generating thumbnail image with model {config.thumbnail_model}...\n")
+    sink.flush()
+
+    try:
+        generate_thumbnail(
+            output_path=output_path,
+            prompt=prompt,
+            model=config.thumbnail_model,
+            provider=provider,  # type: ignore[arg-type]
+            timeout_s=config.api_timeout_s,
+        )
+    except Exception as exc:
+        logger.error("stage thumbnail: failed: %s", exc)
+        sink.write(f"thumbnail: generation failed: {exc}\n")
+        sink.flush()
+        return 1
+
+    logger.info("stage thumbnail: done; saved to %s", output_path)
+    sink.write(f"thumbnail: successfully saved to {output_path.resolve()}\n")
+    sink.flush()
+    return 0
+
+
+def run_description(
+    args: argparse.Namespace,
+    config: Config,
+    *,
+    provider: object | None = None,
+    out: TextIO | None = None,
+) -> int:
+    """Generate a structured YouTube description in Markdown for a job or a topic.
+
+    1. Validate configuration for the ``description`` stage (ensures OPENROUTER_API_KEY
+       is set and non-empty).
+    2. Determine prompt and output destination:
+       - If --job-id is provided, resolve job paths, read script.json, sources.json,
+         and research.md to synthesize a rich YouTube description prompt.
+         Output defaults to artifacts/<job-id>/description.md.
+       - If --topic is provided (and no --job-id), synthesize a prompt from the topic.
+         Output defaults to artifacts/description-<slug>.md.
+    3. Generate description using DescriptionProvider and write to output file.
+    4. Print resulting description path.
+    """
+    sink = out if out is not None else sys.stdout
+
+    try:
+        config.validate_stage("description")
+    except ConfigError as exc:
+        sink.write(f"description: pre-flight check failed (config): {exc}\n")
+        sink.flush()
+        return 2
+
+    job_id = args.job_id.strip() if getattr(args, "job_id", None) else None
+    topic = args.topic.strip() if getattr(args, "topic", None) else None
+    custom_output = args.output.strip() if getattr(args, "output", None) else None
+
+    from .generate_description import (
+        OpenRouterDescriptionProvider,
+        build_description_prompt,
+        generate_description_file,
+    )
+
+    if job_id:
+        job = resolve_job_paths(job_id, config.output_dir)
+        output_path = Path(custom_output) if custom_output else (job.description_md or (job.root / "description.md"))
+
+        script: Script | None = None
+        sources: list[Source] | None = None
+        research_md: str | None = None
+
+        if job.script_json.is_file():
+            try:
+                script = Script.model_validate_json(job.script_json.read_text(encoding="utf-8"))
+            except Exception as exc:
+                logger.warning("Could not parse script.json: %s", exc)
+
+        if job.sources_json.is_file():
+            try:
+                sources_data = json.loads(job.sources_json.read_text(encoding="utf-8"))
+                sources = [Source.model_validate(s) for s in sources_data]
+            except Exception as exc:
+                logger.warning("Could not parse sources.json: %s", exc)
+
+        if job.research_md.is_file():
+            try:
+                research_md = job.research_md.read_text(encoding="utf-8")
+            except Exception as exc:
+                logger.warning("Could not read research.md: %s", exc)
+
+        prompt = build_description_prompt(
+            script=script,
+            sources=sources,
+            research_md=research_md,
+            topic=job_id,
+        )
+    elif topic:
+        output_path = Path(custom_output) if custom_output else (config.output_dir / f"description-{_slugify(topic)}.md")
+        prompt = build_description_prompt(topic=topic)
+    else:
+        sink.write("description: either --job-id or --topic is required.\n")
+        sink.flush()
+        return 2
+
+    model = config.effective_content_model
+    if not model:
+        sink.write("description: no content model configured (set CONTENT_MODEL or LLM_MODEL in .env).\n")
+        sink.flush()
+        return 2
+
+    if provider is None:
+        provider = OpenRouterDescriptionProvider(config)
+
+    logger.info("stage description: generating YouTube description with model %s", model)
+    sink.write(f"description: generating YouTube description with model {model}...\n")
+    sink.flush()
+
+    try:
+        generate_description_file(
+            output_path=output_path,
+            prompt=prompt,
+            model=model,
+            provider=provider,  # type: ignore[arg-type]
+            timeout_s=config.api_timeout_s,
+        )
+    except Exception as exc:
+        logger.error("stage description: failed: %s", exc)
+        sink.write(f"description: generation failed: {exc}\n")
+        sink.flush()
+        return 1
+
+    logger.info("stage description: done; saved to %s", output_path)
+    sink.write(f"description: successfully saved to {output_path.resolve()}\n")
+    sink.flush()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the ``vg`` argparse parser with its subcommands (Req 7.1).
 
@@ -2461,6 +2851,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     produce = subparsers.add_parser("produce", help="run the full topic -> MP4 pipeline")
     produce.add_argument("--topic", required=True, help="the topic to produce a video for")
+    produce.add_argument(
+        "--audio-speed",
+        type=float,
+        default=None,
+        help="manual voiceover speed multiplier (0.5 to 2.0, e.g. 0.8 to slow down audio)",
+    )
+    produce.add_argument(
+        "--sync-mode",
+        choices=["interactive", "stretch", "pad", "exact"],
+        default=None,
+        help="assembly sync mode: interactive, stretch (auto-match video duration), pad (silence), or exact",
+    )
+    produce.add_argument(
+        "--no-interactive",
+        dest="interactive",
+        action="store_false",
+        default=True,
+        help="disable interactive prompts during assembly",
+    )
 
     research = subparsers.add_parser("research", help="create a job and research a topic")
     research.add_argument("--topic", required=True, help="the topic to research")
@@ -2475,6 +2884,40 @@ def build_parser() -> argparse.ArgumentParser:
         "assemble", help="resume a job: mux the silent video + voiceover into final.mp4"
     )
     assemble_cmd.add_argument("--job-id", dest="job_id", required=True, help="the Job_Id to assemble")
+    assemble_cmd.add_argument(
+        "--audio-speed",
+        type=float,
+        default=None,
+        help="manual voiceover speed multiplier (0.5 to 2.0, e.g. 0.8 to slow down audio)",
+    )
+    assemble_cmd.add_argument(
+        "--sync-mode",
+        choices=["interactive", "stretch", "pad", "exact"],
+        default=None,
+        help="assembly sync mode: interactive, stretch (auto-match video duration), pad (silence), or exact",
+    )
+    assemble_cmd.add_argument(
+        "--no-interactive",
+        dest="interactive",
+        action="store_false",
+        default=True,
+        help="disable interactive prompts during assembly",
+    )
+
+    thumbnail_cmd = subparsers.add_parser(
+        "thumbnail", help="generate a YouTube/video thumbnail image for a job or topic"
+    )
+    thumbnail_cmd.add_argument("--job-id", dest="job_id", default=None, help="the Job_Id to generate a thumbnail for")
+    thumbnail_cmd.add_argument("--topic", default=None, help="the topic to generate a thumbnail for (if no job-id is provided)")
+    thumbnail_cmd.add_argument("--prompt", default=None, help="override the prompt sent to the image model")
+    thumbnail_cmd.add_argument("--output", default=None, help="custom output image file path (defaults to artifacts/<job-id>/thumbnail.png)")
+
+    desc_cmd = subparsers.add_parser(
+        "description", help="generate a structured YouTube description in Markdown for a job or topic"
+    )
+    desc_cmd.add_argument("--job-id", dest="job_id", default=None, help="the Job_Id to generate description for")
+    desc_cmd.add_argument("--topic", default=None, help="the topic to generate description for (if no job-id is provided)")
+    desc_cmd.add_argument("--output", default=None, help="custom output markdown file path (defaults to artifacts/<job-id>/description.md)")
 
     return parser
 
@@ -2511,6 +2954,11 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command in _JOB_ID_COMMANDS:
         if args.job_id is None or not args.job_id.strip():
             parser.error("argument --job-id is required and must not be empty")
+    elif args.command in ("thumbnail", "description"):
+        has_job_id = bool(args.job_id and args.job_id.strip())
+        has_topic = bool(args.topic and args.topic.strip())
+        if not has_job_id and not has_topic:
+            parser.error("argument --job-id or --topic is required and must not be empty")
 
     # Load configuration up front (Req 11.1-11.4). When Dry_Run mode is selected
     # (DRY_RUN=true), the produce/research path runs the dry-run flow instead of
@@ -2539,6 +2987,14 @@ def main(argv: list[str] | None = None) -> int:
         # Non-dry-run (or render/voice): surface the configuration error.
         parser.error(str(exc))
 
+    # Apply command-line overrides for assembly controls:
+    if getattr(args, "audio_speed", None) is not None:
+        config.audio_speed = args.audio_speed
+    if getattr(args, "sync_mode", None) is not None:
+        config.sync_mode = args.sync_mode
+    if not getattr(args, "interactive", True):
+        config.interactive_assembly = False
+
     # Configure logging per LOG_LEVEL now that config is loaded, so every stage
     # emits progress/usage lines at the requested verbosity with secrets
     # redacted (Req 11.5). Done before dispatch so dry-run and all run_* share it.
@@ -2562,6 +3018,10 @@ def main(argv: list[str] | None = None) -> int:
         return run_voice(args.job_id, config)
     if args.command == "assemble":
         return run_assemble(args.job_id, config)
+    if args.command == "thumbnail":
+        return run_thumbnail(args, config)
+    if args.command == "description":
+        return run_description(args, config)
 
     # Unreachable: argparse requires a known subcommand. Defensive fallback.
     parser.error(f"unknown command: {args.command!r}")
@@ -2696,3 +3156,7 @@ def content_changed(path: Path, previous_hash: str | None) -> tuple[bool, str]:
     if previous_hash is None:
         return True, new_hash
     return (new_hash != previous_hash), new_hash
+
+
+if __name__ == "__main__":
+    sys.exit(main())

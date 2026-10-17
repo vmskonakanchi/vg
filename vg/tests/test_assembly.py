@@ -203,3 +203,76 @@ def test_probe_duration_none_when_ffprobe_missing(monkeypatch):
     )
 
     assert probe_duration(Path("/nope/clip.mp4")) is None
+
+
+def test_build_atempo_filter() -> None:
+    from vg.main import build_atempo_filter
+    assert build_atempo_filter(0.8) == "atempo=0.8"
+    assert build_atempo_filter(1.5) == "atempo=1.5"
+    assert build_atempo_filter(0.4) == "atempo=0.5,atempo=0.8"
+
+
+def test_assembly_with_audio_speed_applies_atempo_filter(tmp_path, monkeypatch):
+    job = _job(tmp_path)
+    # 10s audio vs 20s video: diff 10s exceeds 2s tolerance
+    _patch_durations(monkeypatch, video_s=20.0, audio_s=10.0)
+
+    recorded = {}
+
+    def _run(args, **kwargs):
+        recorded["args"] = args
+        return _Completed(returncode=0)
+
+    monkeypatch.setattr("vg.main.subprocess.run", _run)
+
+    # With audio_speed=0.5, effective duration = 10 / 0.5 = 20s. Diff = 0.0s!
+    result = assemble(job, sync_tolerance_s=2.0, audio_speed=0.5)
+
+    assert result.success is True
+    args = recorded["args"]
+    assert "-filter:a" in args
+    assert "atempo=0.5" in args
+
+
+def test_assembly_with_sync_mode_stretch(tmp_path, monkeypatch):
+    job = _job(tmp_path)
+    # 16s audio vs 20s video: diff 4s exceeds 2s tolerance
+    _patch_durations(monkeypatch, video_s=20.0, audio_s=16.0)
+
+    recorded = {}
+
+    def _run(args, **kwargs):
+        recorded["args"] = args
+        return _Completed(returncode=0)
+
+    monkeypatch.setattr("vg.main.subprocess.run", _run)
+
+    # sync_mode="stretch" automatically calculates speed = 16 / 20 = 0.8
+    result = assemble(job, sync_tolerance_s=2.0, sync_mode="stretch")
+
+    assert result.success is True
+    args = recorded["args"]
+    assert "-filter:a" in args
+    assert "atempo=0.8" in args
+
+
+def test_assembly_with_sync_mode_pad(tmp_path, monkeypatch):
+    job = _job(tmp_path)
+    # 15s audio vs 20s video: diff 5s exceeds 2s tolerance
+    _patch_durations(monkeypatch, video_s=20.0, audio_s=15.0)
+
+    recorded = {}
+
+    def _run(args, **kwargs):
+        recorded["args"] = args
+        return _Completed(returncode=0)
+
+    monkeypatch.setattr("vg.main.subprocess.run", _run)
+
+    # sync_mode="pad" pads trailing silence with apad
+    result = assemble(job, sync_tolerance_s=2.0, sync_mode="pad")
+
+    assert result.success is True
+    args = recorded["args"]
+    assert "-filter:a" in args
+    assert "apad" in args

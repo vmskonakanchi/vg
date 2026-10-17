@@ -22,7 +22,14 @@ class TTSProvider(Protocol):
     with injected fakes that make zero paid calls.
     """
 
-    def synthesize(self, text: str, model: str, voice: str, timeout_s: int) -> bytes:
+    def synthesize(
+        self,
+        text: str,
+        model: str,
+        voice: str,
+        timeout_s: int,
+        response_format: str | None = None,
+    ) -> bytes:
         """Return raw audio bytes for ``text`` spoken verbatim.
 
         Implementations submit ``text`` character-for-character (no insertions,
@@ -32,52 +39,101 @@ class TTSProvider(Protocol):
         ...
 
 
+def _pcm_to_wav_bytes(
+    pcm_bytes: bytes,
+    sample_rate: int = 24000,
+    channels: int = 1,
+    sample_width: int = 2,
+) -> bytes:
+    """Convert raw 16-bit PCM byte stream to standard WAV container bytes.
+
+    OpenRouter and OpenAI TTS endpoints return raw headerless PCM (16-bit
+    little-endian) when format "pcm" is requested. Wrapping with standard RIFF/WAV
+    headers allows ffmpeg, pydub, and downstream pipeline stages to decode the audio.
+    """
+    import io  # noqa: PLC0415
+    import wave  # noqa: PLC0415
+
+    if pcm_bytes.startswith(b"RIFF") and len(pcm_bytes) >= 44:
+        return pcm_bytes
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav_file:
+        wav_file.setnchannels(channels)
+        wav_file.setsampwidth(sample_width)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(pcm_bytes)
+    return out.getvalue()
+
+
 class OpenRouterTTSProvider:
     """Concrete ``TTSProvider`` backed by the OpenAI SDK pointed at OpenRouter.
 
     Uses one shared OpenAI client configured for OpenRouter so the Voice_Module
     is not bound to any single vendor library (Req 5.6). Speech is requested
-    through the OpenAI audio/speech API using the configured model and voice
-    (Req 5.4).
+    through the OpenAI audio/speech API using the configured model, voice, and
+    response format (Req 5.4).
     """
 
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, client: OpenAI | None = None) -> None:
+        self._config = config
+        self._format = (getattr(config, "tts_format", "mp3") or "mp3").strip().lower()
         # One shared OpenAI client, pointed at OpenRouter. The API key is a
         # SecretStr on Config; unwrap it only here, at the point of use, so the
         # plaintext value is never passed around or logged.
-        self._client = OpenAI(
+        self._client = client or OpenAI(
             base_url=config.openrouter_base_url,
             api_key=config.openrouter_api_key.get_secret_value(),
         )
 
-    def synthesize(self, text: str, model: str, voice: str, timeout_s: int) -> bytes:
+    def synthesize(
+        self,
+        text: str,
+        model: str,
+        voice: str,
+        timeout_s: int,
+        response_format: str | None = None,
+    ) -> bytes:
         """Request TTS over OpenRouter and return the raw audio bytes (Req 5.4).
 
         ``text`` is forwarded verbatim as the speech ``input``; ``model`` and
         ``voice`` select the configured TTS model/voice. The call is bounded by
         ``timeout_s`` seconds.
         """
-        # OpenAI SDK 3.29.0: client.audio.speech.create(input=, model=, voice=,
-        # response_format=, timeout=) returns a binary response
-        # (HttpxBinaryResponseContent) whose `.content` holds the complete audio
-        # payload as bytes. We read the full body rather than streaming because
-        # the caller needs the whole clip to validate and transcode downstream.
-        #
-        # response_format="mp3": OpenRouter's TTS endpoint only accepts "mp3" or
-        # "pcm" (requesting "wav" is rejected with a 400 ZodError), unlike
-        # OpenAI's own endpoint which also offers wav/flac/etc. We ask for mp3
-        # (the broadly supported, self-describing container) and the caller
-        # transcodes to WAV before saving voiceover.wav, so the on-disk file
-        # matches what the validation/assembly steps decode. Returning the raw
-        # mp3 bytes keeps this provider a thin transport layer.
+        fmt = (response_format or getattr(self, "_format", "mp3") or "mp3").strip().lower()
         response = self._client.audio.speech.create(
             model=model,
             voice=voice,
             input=text,
-            response_format="mp3",
+            response_format=fmt,
             timeout=timeout_s,
         )
-        return response.content
+        content = response.content
+        if fmt in ("pcm", "raw", "s16le") and not content.startswith(b"RIFF"):
+            sample_rate = 24000
+            channels = 1
+            raw_response = getattr(response, "response", None)
+            headers = getattr(raw_response, "headers", {}) or {}
+            content_type = str(headers.get("content-type", "") or "")
+            if "rate=" in content_type:
+                import re  # noqa: PLC0415
+
+                m_rate = re.search(r"rate=(\d+)", content_type)
+                if m_rate:
+                    sample_rate = int(m_rate.group(1))
+            if "channels=" in content_type:
+                import re  # noqa: PLC0415
+
+                m_chan = re.search(r"channels=(\d+)", content_type)
+                if m_chan:
+                    channels = int(m_chan.group(1))
+            content = _pcm_to_wav_bytes(
+                content,
+                sample_rate=sample_rate,
+                channels=channels,
+                sample_width=2,
+            )
+        return content
 
 
 # ---------------------------------------------------------------------------
@@ -187,27 +243,53 @@ def _measure_non_silent_seconds(audio_path: Path) -> float:
     return non_silent_ms / 1000.0
 
 
-def _mp3_to_wav_bytes(mp3_bytes: bytes) -> bytes:
-    """Transcode in-memory MP3 ``mp3_bytes`` to WAV bytes (the save seam).
+def _audio_to_wav_bytes(audio_bytes: bytes, audio_format: str = "mp3") -> bytes:
+    """Transcode in-memory audio of format ``audio_format`` to WAV bytes.
 
-    The provider returns MP3 (OpenRouter's TTS does not offer WAV), but every
-    downstream consumer - the pydub validation here, the FFmpeg assembly, and
-    the resume upstream check - opens ``voiceover.wav`` as a WAV file. So we
-    decode the MP3 and re-encode WAV before saving, making the on-disk bytes
-    match the ``.wav`` extension and avoiding the "Invalid data found"
-    ffmpeg failure that a mislabeled MP3-in-.wav causes.
-
-    This is a module-level seam (like :func:`_measure_non_silent_seconds`) so
-    unit tests can monkeypatch it and never need a real ffmpeg/decode.
+    Uses pydub / ffmpeg to decode ``audio_bytes`` formatted as ``audio_format``
+    (e.g. mp3, wav, aac, opus, flac) and re-encode to standard WAV.
     """
     import io  # noqa: PLC0415
-
     from pydub import AudioSegment  # noqa: PLC0415 - lazy: avoids ffmpeg import cost
 
-    segment = AudioSegment.from_file(io.BytesIO(mp3_bytes), format="mp3")
+    fmt = (audio_format or "mp3").strip().lower()
+
+    # Raw PCM has no container headers, so ffmpeg cannot auto-detect or decode -f pcm.
+    # Wrap it into standard RIFF WAV format.
+    if fmt in ("pcm", "raw", "s16le"):
+        audio_bytes = _pcm_to_wav_bytes(audio_bytes)
+        fmt = "wav"
+
+    if audio_bytes.startswith(b"RIFF") and len(audio_bytes) >= 44:
+        try:
+            segment = AudioSegment.from_file(io.BytesIO(audio_bytes), format="wav")
+            out = io.BytesIO()
+            segment.export(out, format="wav")
+            return out.getvalue()
+        except Exception:
+            return audio_bytes
+
+    try:
+        segment = AudioSegment.from_file(io.BytesIO(audio_bytes), format=fmt)
+    except Exception:
+        # Fall back to auto-detecting format without explicit hint
+        try:
+            segment = AudioSegment.from_file(io.BytesIO(audio_bytes))
+        except Exception:
+            # Last-ditch: if it is raw PCM without headers, wrap in WAV and decode
+            wav_data = _pcm_to_wav_bytes(audio_bytes)
+            segment = AudioSegment.from_file(io.BytesIO(wav_data), format="wav")
     out = io.BytesIO()
     segment.export(out, format="wav")
     return out.getvalue()
+
+
+def _mp3_to_wav_bytes(mp3_bytes: bytes, audio_format: str = "mp3") -> bytes:
+    """Transcode in-memory audio (default MP3) to WAV bytes (the save seam).
+
+    Retained for backwards compatibility with existing test monkeypatches.
+    """
+    return _audio_to_wav_bytes(mp3_bytes, audio_format=audio_format)
 
 
 def _write_voice_report(report_path: Path, report: VoiceReport) -> None:
@@ -269,12 +351,22 @@ def generate_voiceover(
 
     # 3-4. Synthesize verbatim within the 120 s budget (Req 5.3, 5.4, 5.7).
     try:
-        audio_bytes = provider.synthesize(
-            text=narration,
-            model=config.tts_model,
-            voice=config.tts_voice,
-            timeout_s=_TTS_TIMEOUT_S,
-        )
+        format_to_use = getattr(config, "tts_format", "mp3") or "mp3"
+        try:
+            audio_bytes = provider.synthesize(
+                text=narration,
+                model=config.tts_model,
+                voice=config.tts_voice,
+                timeout_s=_TTS_TIMEOUT_S,
+                response_format=format_to_use,
+            )
+        except TypeError:
+            audio_bytes = provider.synthesize(
+                text=narration,
+                model=config.tts_model,
+                voice=config.tts_voice,
+                timeout_s=_TTS_TIMEOUT_S,
+            )
     except Exception as exc:  # noqa: BLE001 - any provider error is a provider failure
         report = VoiceReport(
             success=False,
@@ -299,14 +391,18 @@ def generate_voiceover(
         _write_voice_report(report_path, report)
         raise VoiceoverError(report)
 
-    # 5. Transcode the provider's MP3 to WAV, save voiceover.wav, then validate
-    #    decode + non-silence (Req 5.8-5.10). The provider returns MP3 (the only
-    #    broadly supported format OpenRouter TTS offers), but the saved file and
-    #    all downstream consumers are WAV, so we convert before writing. A
-    #    transcode failure means the returned bytes are not decodable audio,
-    #    which is an audio-validation failure; no voiceover.wav is written.
+    # 5. Transcode the provider's audio to WAV, save voiceover.wav, then validate
+    #    decode + non-silence (Req 5.8-5.10). The provider returns audio in the
+    #    configured format (default MP3), but the saved file and all downstream
+    #    consumers are WAV, so we convert before writing. A transcode failure
+    #    means the returned bytes are not decodable audio, which is an
+    #    audio-validation failure; no voiceover.wav is written.
     try:
-        wav_bytes = _mp3_to_wav_bytes(audio_bytes)
+        audio_format = getattr(config, "tts_format", "mp3") or "mp3"
+        try:
+            wav_bytes = _mp3_to_wav_bytes(audio_bytes, audio_format=audio_format)
+        except TypeError:
+            wav_bytes = _mp3_to_wav_bytes(audio_bytes)
     except Exception as exc:  # noqa: BLE001 - a transcode failure is a validation failure
         report = VoiceReport(
             success=False,

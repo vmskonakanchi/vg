@@ -40,7 +40,7 @@ def test_module_imports_and_exposes_cli_surface() -> None:
     """``import vg.main`` works and exposes the parser + run_* entry points."""
     assert callable(main.build_parser)
     assert callable(main.main)
-    for name in ("run_produce", "run_research", "run_render", "run_voice", "run_assemble"):
+    for name in ("run_produce", "run_research", "run_render", "run_voice", "run_assemble", "run_thumbnail", "run_description"):
         assert callable(getattr(main, name))
 
 

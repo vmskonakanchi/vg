@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -207,6 +207,8 @@ class JobPaths:                                      # resolved artifact paths f
     voiceover_wav: Path                              # voice stage: voiceover.wav
     voice_report: Path                               # voice stage: voice_report.json
     final_mp4: Path                                  # assembly stage: final.mp4
+    thumbnail_png: Path | None = None                # thumbnail stage: thumbnail.png
+    description_md: Path | None = None               # description stage: description.md
 
 # Fixed marker substituted for secret values in all output (Req 11.5).
 REDACTION_MARKER = "***REDACTED***"
@@ -220,6 +222,8 @@ _STAGE_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     # Assembly muxes local media with FFmpeg: no paid API call, so no provider
     # credentials are required. The FFmpeg precondition is enforced separately.
     "assembly": (),
+    "thumbnail": ("openrouter_api_key", "thumbnail_model"),  # image generation call
+    "description": ("openrouter_api_key",),                 # YouTube description call
 }
 
 
@@ -236,10 +240,19 @@ class Config(BaseSettings):                          # all runtime settings (Req
     llm_provider: str = "openrouter"                 # LLM provider identifier
     llm_model: str                                   # web-search capable model (e.g. "...:online")
     code_llm_model: str = ""                          # CODE_LLM_MODEL for codegen/non-websearch tasks; falls back to llm_model when empty
+    content_model: str = ""                           # CONTENT_MODEL for YouTube description/metadata generation; falls back to effective_code_model
     research_provider: str = "openrouter-web"        # the model's own browsing
     tts_provider: str                                # TTS provider (Req 5.5)
     tts_model: str                                   # TTS model (Req 5.5)
     tts_voice: str                                   # TTS voice (Req 5.5)
+    tts_format: str = Field(                         # TTS response format (e.g. mp3, wav, opus, aac)
+        "mp3",
+        validation_alias=AliasChoices("tts_format", "tts_response_format"),
+    )
+    thumbnail_model: str = Field(                    # image model for generating video thumbnails
+        "",
+        validation_alias=AliasChoices("thumbnail_model", "thumbnail_gen_model"),
+    )
     # --- render settings ---
     render_width: int = 1920                         # output width in pixels
     render_height: int = 1080                        # output height in pixels
@@ -251,6 +264,19 @@ class Config(BaseSettings):                          # all runtime settings (Req
     retry_limit: int = Field(2, ge=0, le=10)         # max automatic retries (Req 11.4)
     # --- assembly ---
     sync_tolerance_s: float = 2.0                    # max narration/video duration delta (Req 8.6)
+    audio_speed: float | None = Field(None, ge=0.5, le=2.0)  # manual audio speed multiplier (via atempo)
+    sync_mode: str = Field(                          # assembly sync mode: "interactive" | "stretch" | "pad" | "exact"
+        "interactive",
+        validation_alias=AliasChoices("sync_mode", "assembly_sync_mode"),
+    )
+    interactive_assembly: bool = True                # whether to prompt for assembly sync options when interactive
+
+    @field_validator("audio_speed", mode="before")
+    @classmethod
+    def _parse_audio_speed(cls, value: object) -> float | None:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return float(value)
     # --- mode ---
     dry_run: bool = False                            # validate + plan without paid calls
     # --- logging ---
@@ -273,6 +299,22 @@ class Config(BaseSettings):                          # all runtime settings (Req
         """
         code_model = (self.code_llm_model or "").strip()
         return code_model or self.llm_model
+
+    @property
+    def effective_content_model(self) -> str:
+        """The model for generating descriptions and YouTube content.
+
+        Returns ``content_model`` when set, otherwise falls back to
+        ``effective_code_model`` (or ``llm_model``).
+        """
+        model = (self.content_model or "").strip()
+        return model or self.effective_code_model
+
+    @property
+    def tts_response_format(self) -> str:
+        """The configured audio format requested from the TTS provider."""
+        fmt = (self.tts_format or "mp3").strip().lower()
+        return fmt or "mp3"
 
     def missing_required(self, stage: str) -> list[str]:   # names of missing/empty required values for a stage (Req 11.3)
         required = _STAGE_REQUIRED_FIELDS.get(stage)

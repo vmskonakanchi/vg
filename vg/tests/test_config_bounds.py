@@ -35,6 +35,7 @@ VALID_BASE: dict[str, str] = {
     "tts_provider": "some-tts",
     "tts_model": "some-tts-model",
     "tts_voice": "some-voice",
+    "thumbnail_model": "some-thumbnail-model",
 }
 
 
