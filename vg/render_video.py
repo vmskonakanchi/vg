@@ -214,7 +214,53 @@ def latex_available() -> bool:
     return any(shutil.which(name) for name in ("latex", "xelatex", "lualatex"))
 
 
-def build_codegen_prompt(research: ResearchResult, api_surface: frozenset[str]) -> str:
+def resolve_guidelines(
+    guidelines_arg: str | None = None,
+    base_dir: Path | None = None,
+) -> str | None:
+    """Resolve custom animation code generation guidelines.
+
+    Guidelines are strictly scoped per-job (under ``base_dir``, typically the
+    job directory ``artifacts/<job_id>/``) or passed explicitly via ``guidelines_arg``.
+    There is no global default repository root fallback.
+
+    Order of precedence:
+    1. Explicit ``guidelines_arg``: if it points to an existing file path, read and return
+       its contents; otherwise treat it as inline prompt text.
+    2. Per-job auto-discovery: if ``base_dir`` is provided and ``guidelines.txt`` or
+       ``codegen_guidelines.txt`` exists directly under ``base_dir``, read and return its contents.
+    3. Return None if neither is present.
+    """
+    if guidelines_arg is not None and guidelines_arg.strip():
+        stripped = guidelines_arg.strip()
+        candidate = Path(stripped)
+        if not candidate.is_absolute() and base_dir is not None:
+            candidate_in_base = base_dir / candidate
+            if candidate_in_base.is_file():
+                return candidate_in_base.read_text(encoding="utf-8").strip() or None
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8").strip() or None
+        return stripped
+
+    if base_dir is not None:
+        for filename in ("guidelines.txt", "codegen_guidelines.txt"):
+            candidate = base_dir / filename
+            if candidate.is_file():
+                content = candidate.read_text(encoding="utf-8").strip()
+                if content:
+                    return content
+
+    return None
+
+
+def build_codegen_prompt(
+    research: ResearchResult,
+    api_surface: frozenset[str],
+    *,
+    guidelines: str | None = None,
+    feedback: str | None = None,
+    scene_durations: list[float] | None = None,
+) -> str:
     """Build the grounded code-generation prompt from the approved research (Req 2.1, 2.2, 2.6).
 
     The prompt is grounded strictly in ``research.research_md`` plus, per Scene,
@@ -236,6 +282,26 @@ def build_codegen_prompt(research: ResearchResult, api_surface: frozenset[str]) 
         # fail with FileNotFoundError('latex').
         instructions += _NO_LATEX_CONSTRAINT
     lines.append(instructions)
+
+    if guidelines and guidelines.strip():
+        lines.append("\n=== CUSTOM ANIMATION GUIDELINES & STYLE CONSTRAINTS ===")
+        lines.append(guidelines.strip())
+
+    if feedback and feedback.strip():
+        lines.append("\n=== REVISION FEEDBACK FROM REVIEW ===")
+        lines.append(feedback.strip())
+        lines.append("Modify the animation code to address this feedback while keeping correct scenes and pacing.")
+
+    if scene_durations:
+        lines.append("\n=== AUDIO-FIRST TIMING CONSTRAINTS (CRITICAL) ===")
+        lines.append(
+            "Voiceover narration has already been pre-rendered into exact audio per scene. "
+            "Each scene listed below has an EXACT duration in seconds. "
+            "You MUST time your scene's animations and holds so that each scene's duration "
+            "(sum of run_time and self.wait(...) calls) matches the specified EXACT duration. "
+            "Do NOT let animations finish early or exceed the scene duration."
+        )
+
     lines.append("\n=== INSTALLED MANIM API SURFACE (only these symbols exist) ===")
     lines.append(api_list)
     lines.append("\n=== APPROVED RESEARCH (the ONLY source of technical content) ===")
@@ -245,11 +311,18 @@ def build_codegen_prompt(research: ResearchResult, api_surface: frozenset[str]) 
         # Each scene contributes only its approved, source-backed material. No
         # external knowledge is invited; the model animates what is here.
         lines.append(f"\n-- Scene {index}: {scene.title} (id={scene.scene_id}) --")
-        budget = estimate_narration_seconds(scene.narration)
-        lines.append(
-            f"Target on-screen duration: ~{budget:.0f}s "
-            "(pace run_time/self.wait so the scene runs about this long)."
-        )
+        if scene_durations and (index - 1) < len(scene_durations):
+            dur = scene_durations[index - 1]
+            lines.append(
+                f"EXACT Scene Duration: {dur:.2f}s "
+                f"(Audio-first sync: Spoken voiceover is {dur:.2f}s; sum of run_time and self.wait(...) must equal {dur:.2f}s)."
+            )
+        else:
+            budget = estimate_narration_seconds(scene.narration)
+            lines.append(
+                f"Target on-screen duration: ~{budget:.0f}s "
+                "(pace run_time/self.wait so the scene runs about this long)."
+            )
         lines.append(f"Narration (for pacing only, do not restate as new facts): {scene.narration}")
         lines.append(f"Visual description: {scene.visual_description}")
         if scene.technical_claims:
@@ -349,6 +422,9 @@ def generate_animation_code(
     config: Config,
     *,
     generate: CodeGenerator | None = None,
+    guidelines: str | None = None,
+    feedback: str | None = None,
+    scene_durations: list[float] | None = None,
 ) -> Path:
     """Generate ``animation.py`` from the approved research and return its absolute path.
 
@@ -363,7 +439,8 @@ def generate_animation_code(
     3. Build a prompt derived EXCLUSIVELY from ``research`` (its ``research_md``
        plus each Scene's ``technical_claims``/``visual_description``) and
        generate code through the ``generate`` seam; the prompt forbids any
-       technical claim absent from the approved research (Req 2.1, 2.6).
+       technical claim absent from the approved research (Req 2.1, 2.6). Custom
+       style/layout guidelines may be supplied via ``guidelines`` or auto-detected.
     4. Verify ``output_dir`` exists and is writable BEFORE writing; if not, abort
        with an error and write no partial ``animation.py`` (Req 2.4).
     5. Write ``animation.py`` into ``output_dir`` and return its ABSOLUTE path
@@ -381,9 +458,19 @@ def generate_animation_code(
     # 2. Ground the prompt in the installed API surface (Req 2.2).
     api_surface = introspect_manim_api()
 
-    # 3. Generate code derived ONLY from the approved research (Req 2.1, 2.6).
+    # 3. Generate code derived from the approved research (Req 2.1, 2.6).
     generator = generate if generate is not None else _default_code_generator(provider, config)
-    prompt = build_codegen_prompt(research, api_surface)
+    resolved_guidelines = guidelines
+    if resolved_guidelines is None:
+        resolved_guidelines = resolve_guidelines(None)
+
+    prompt = build_codegen_prompt(
+        research,
+        api_surface,
+        guidelines=resolved_guidelines,
+        feedback=feedback,
+        scene_durations=scene_durations,
+    )
     source = generator(prompt)
     if not source or not source.strip():
         # An empty generation result cannot be a valid scene file; abort rather
@@ -1621,6 +1708,8 @@ def build_repair_prompt(
     current_source: str,
     failure_detail: str,
     api_surface: frozenset[str],
+    *,
+    guidelines: str | None = None,
 ) -> str:
     """Build the focused REPAIR prompt from the failure detail + current source (Req 3.5).
 
@@ -1658,6 +1747,12 @@ def build_repair_prompt(
             "'latex' FileNotFoundError means a LaTeX-backed mobject must be "
             "removed."
         )
+    if guidelines and guidelines.strip():
+        lines.append("\n=== CUSTOM ANIMATION GUIDELINES & STYLE CONSTRAINTS ===")
+        lines.append(
+            "Maintain compliance with these user-specified guidelines while fixing the failure:"
+        )
+        lines.append(guidelines.strip())
     lines.append("\n=== INSTALLED MANIM API SURFACE (only these symbols exist) ===")
     lines.append(api_list)
     lines.append("\n=== FAILURE TO FIX ===")
@@ -1668,7 +1763,13 @@ def build_repair_prompt(
     return "\n".join(lines)
 
 
-def _default_code_repair(provider: object, config: Config, api_surface: frozenset[str]) -> CodeRepair:
+def _default_code_repair(
+    provider: object,
+    config: Config,
+    api_surface: frozenset[str],
+    *,
+    guidelines: str | None = None,
+) -> CodeRepair:
     """Return a :data:`CodeRepair` backed by the LLM ``provider`` (Req 3.5).
 
     Like :func:`_default_code_generator`, this duck-types the concrete provider's
@@ -1684,7 +1785,9 @@ def _default_code_repair(provider: object, config: Config, api_surface: frozense
         )
 
     def _repair(failure_detail: str, current_source: str) -> str:
-        prompt = build_repair_prompt(current_source, failure_detail, api_surface)
+        prompt = build_repair_prompt(
+            current_source, failure_detail, api_surface, guidelines=guidelines
+        )
         # Repair, like codegen, targets the dedicated code model.
         completion = _call_create(create, prompt, config)
         from vg.research import _get, _message_of  # noqa: PLC0415 - avoid import cycle
@@ -1738,6 +1841,7 @@ def test_and_render(
     sandbox_runner: SandboxRunner | None = None,
     probe: Callable[[Path], MediaProbe] | None = None,
     timeout_s: int = SANDBOX_TIMEOUT_S,
+    guidelines: str | None = None,
 ) -> RenderResult:
     """Run the bounded static-check -> render -> validate repair loop (Req 3.5, 3.6, 3.9).
 
@@ -1783,9 +1887,17 @@ def test_and_render(
     height = int(config.render_height)
     fps = float(config.render_fps)
 
+    effective_guidelines = guidelines
+    if effective_guidelines is None:
+        effective_guidelines = resolve_guidelines(None, base_dir=output_dir)
+
     # Resolve the repair seam once. If none is supplied and no provider can
     # generate, this raises up-front rather than mid-loop.
-    repairer = repair if repair is not None else _default_code_repair(provider, config, surface)
+    repairer = (
+        repair
+        if repair is not None
+        else _default_code_repair(provider, config, surface, guidelines=effective_guidelines)
+    )
 
     # Terminal state carried across attempts so the final report/result reflect
     # the LAST attempt's outcome.

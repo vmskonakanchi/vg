@@ -143,6 +143,7 @@ def resolve_job_paths(job_id: str, output_dir: Path) -> JobPaths:
         final_mp4=root / "final.mp4",
         thumbnail_png=root / "thumbnail.png",
         description_md=root / "description.md",
+        guidelines_txt=root / "guidelines.txt",
     )
 
 
@@ -1655,6 +1656,22 @@ TTSProviderT = object       # structural: satisfies the voice provider seam
 _MAX_VIDEO_REGEN_CYCLES = 10
 
 
+def _accepts_param(fn: Callable[..., object], param_name: str) -> bool:
+    """Return whether ``fn`` accepts a ``param_name`` keyword argument.
+
+    Used to thread optional parameters (e.g. feedback, guidelines) into seams
+    only when supported, without breaking fakes that do not define them.
+    """
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    if param_name in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def _accepts_feedback(fn: Callable[..., object]) -> bool:
     """Return whether ``fn`` accepts a ``feedback`` keyword argument (Req 7.8).
 
@@ -1663,15 +1680,7 @@ def _accepts_feedback(fn: Callable[..., object]) -> bool:
     the research alone) and a feedback-aware fake are both supported without a
     broad ``TypeError`` catch that could mask real errors.
     """
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return False
-    params = sig.parameters
-    if "feedback" in params:
-        return True
-    # A **kwargs-accepting seam can take arbitrary keywords, including feedback.
-    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    return _accepts_param(fn, "feedback")
 
 
 def _default_llm_provider_factory(config: Config) -> LLMProviderT:
@@ -1701,12 +1710,15 @@ def run_produce(
     topic: str,
     config: Config,
     *,
+    guidelines: str | None = None,
+    audio_first: bool = False,
     llm_provider: LLMProviderT | None = None,
     tts_provider: TTSProviderT | None = None,
     research_fn: Callable[..., object] | None = None,
     generate_animation_fn: Callable[..., Path] | None = None,
     render_fn: Callable[..., object] | None = None,
     voiceover_fn: Callable[..., Path] | None = None,
+    synced_voiceover_fn: Callable[..., tuple[Path, list[float]]] | None = None,
     video_gate: Callable[..., VideoGateResult] | None = None,
     audio_gate: Callable[..., AudioGateResult] | None = None,
     assemble_fn: Callable[..., AssemblyResult] | None = None,
@@ -1755,7 +1767,7 @@ def run_produce(
       lazily from ``config`` by default so no OpenAI client is built unless the
       real pipeline runs).
     - ``research_fn`` / ``generate_animation_fn`` / ``render_fn`` /
-      ``voiceover_fn``: default to the worker-module functions.
+      ``voiceover_fn`` / ``synced_voiceover_fn``: default to the worker-module functions.
     - ``video_gate`` / ``audio_gate``: default to the module gates.
     - ``assemble_fn`` / ``validate_final_fn``: default to :func:`assemble` /
       :func:`validate_final`.
@@ -1767,7 +1779,7 @@ def run_produce(
     if research_fn is None or generate_animation_fn is None or render_fn is None:
         from . import render_video as _render_mod
         from . import research as _research_mod
-    if voiceover_fn is None:
+    if voiceover_fn is None or synced_voiceover_fn is None:
         from . import generate_voice as _voice_mod
 
     research_fn = research_fn if research_fn is not None else _research_mod.research_topic
@@ -1778,6 +1790,8 @@ def run_produce(
     render_fn = render_fn if render_fn is not None else _render_mod.test_and_render
     if voiceover_fn is None:
         voiceover_fn = _voice_mod.generate_voiceover
+    if synced_voiceover_fn is None:
+        synced_voiceover_fn = getattr(_voice_mod, "generate_synced_voiceover", None)
     video_gate = video_gate if video_gate is not None else video_approval_gate
     audio_gate = audio_gate if audio_gate is not None else audio_approval_gate
     assemble_fn = assemble_fn if assemble_fn is not None else assemble
@@ -1785,6 +1799,7 @@ def run_produce(
     early_checks_fn = early_checks_fn if early_checks_fn is not None else run_early_checks
 
     # --- Step 1: early cross-cutting checks BEFORE any Job_Directory / paid work.
+    logger.info("stage pre-flight: running early checks (config, FFmpeg, and research API connectivity self-test)...")
     early = early_checks_fn(config, stage="research")
     if not early.ok:
         sink.write(
@@ -1804,6 +1819,17 @@ def run_produce(
     job.root.mkdir(parents=True, exist_ok=True)
     sink.write(f"produce: created job {job_id} at {job.root.resolve()}\n")
     sink.flush()
+
+    # Resolve per-job guidelines: explicit argument takes precedence; otherwise
+    # auto-detect guidelines.txt inside this job's root (artifacts/<job-id>/guidelines.txt).
+    from .render_video import resolve_guidelines
+    effective_guidelines = resolve_guidelines(guidelines, base_dir=job.root)
+    # If guidelines were supplied via CLI/argument, persist them to artifacts/<job-id>/guidelines.txt
+    if effective_guidelines and guidelines is not None and not (job.root / "guidelines.txt").is_file():
+        try:
+            (job.root / "guidelines.txt").write_text(effective_guidelines, encoding="utf-8")
+        except OSError:
+            pass
 
     # Per-run token/cost accounting; a summary is logged at the end (and on
     # most early stops) so the operator sees per-stage + total tokens/cost.
@@ -1830,188 +1856,401 @@ def run_produce(
         len(getattr(getattr(research, "script", None), "scenes", []) or []),
     )
 
-    # --- Step 4: generate + validate + render the silent video (Req 2, 3).
-    #     A REGENERATE at the video gate re-enters here.
-    def _generate_and_render(feedback: str | None) -> object:
-        """Generate animation code (optionally with gate feedback) and render it.
-
-        ``feedback`` is the REVISE feedback recorded at the video gate; it is
-        threaded into the codegen call when supported so the regenerated
-        animation incorporates the human's revision (Req 7.8). Returns the
-        worker module's RenderResult.
-        """
-        logger.info("stage render: generating Manim animation code%s",
-                    " (incorporating revision feedback)" if feedback else "")
-        if feedback is not None and _accepts_feedback(generate_animation_fn):
-            # Thread REVISE feedback into regeneration when the seam accepts a
-            # ``feedback`` keyword, so the regenerated animation incorporates the
-            # human's revision (Req 7.8). The real generate_animation_code does
-            # not (yet) take feedback; it simply regenerates from the research.
-            animation_path = generate_animation_fn(
-                research, job.root, llm, config, feedback=feedback
-            )
-        else:
-            animation_path = generate_animation_fn(research, job.root, llm, config)
-        _record_llm_usage(cost_tracker, "animation_codegen", config.effective_code_model, llm)
-        logger.info(
-            "stage render: rendering fast low-res PREVIEW for the approval gate "
-            "(this can take a while; up to 300s per attempt, with repair retries)"
-        )
-        result = render_fn(animation_path, job.root, config, provider=llm, preview=True)
-        logger.info(
-            "stage render: preview attempt finished (success=%s, attempts=%s, phase=%s)",
-            getattr(result, "success", None),
-            getattr(result, "attempts", None),
-            getattr(result, "failed_phase", None),
-        )
-        return result
-
-    render_result = _generate_and_render(None)
-    if not getattr(render_result, "success", False):
-        phase = getattr(render_result, "failed_phase", None)
-        detail = getattr(render_result, "error_detail", None)
-        sink.write(
-            f"produce: render failed (phase={phase}); stopping before the video "
-            f"gate. Existing artifacts preserved in {job.root.resolve()}. "
-            f"Detail: {detail}\n"
-        )
-        sink.flush()
-        return 1
-
-    # --- Step 5: VIDEO GATE (Req 4). Never invokes the Voice_Module while
-    #     awaiting; REGENERATE loops back into generate+render and re-gates only
-    #     if the regenerated video changed (Req 7.9). ---
-    # Snapshot the just-rendered (and about-to-be-reviewed) video so a later
-    # regeneration can be compared for a content change (Req 7.9).
-    approved_video_hash = (
-        hash_file(job.video_silent) if job.video_silent.is_file() else None
-    )
-    for _ in range(_MAX_VIDEO_REGEN_CYCLES + 1):
-        gate = video_gate(job.video_silent)
-
-        if gate.decision == VideoGateDecision.APPROVED:
-            break
-
-        if gate.decision in (VideoGateDecision.REJECTED, VideoGateDecision.TIMED_OUT):
-            # Req 4.3/4.7/4.8: stop WITHOUT invoking the Voice_Module; preserve.
+    if audio_first:
+        # --- Audio-First Pipeline: Step 4: Voiceover (per-scene sync) ---
+        logger.info("stage voiceover: synthesizing narration via TTS per scene (audio-first sync)")
+        try:
+            if synced_voiceover_fn is not None:
+                voice_res = synced_voiceover_fn(research.script, job.root, tts, config)
+            elif voiceover_fn is not None and voiceover_fn is not _voice_mod.generate_voiceover:
+                voice_res = voiceover_fn(research.script, job.root, tts, config)
+            else:
+                voice_res = _voice_mod.generate_synced_voiceover(research.script, job.root, tts, config)
+        except Exception as exc:  # noqa: BLE001 - VoiceoverError (and any failure) stops
+            logger.error("stage voiceover: failed: %s", exc)
+            logger.info("%s", cost_tracker.summary())
             sink.write(
-                f"produce: video not approved ({gate.decision.value}); stopping "
-                f"before voiceover. Existing artifacts preserved in "
-                f"{job.root.resolve()}."
-                + (f" {gate.message}" if gate.message else "")
+                f"produce: voiceover generation failed; stopping before the audio "
+                f"gate. Existing artifacts preserved in {job.root.resolve()}. "
+                f"Detail: {exc}\n"
+            )
+            sink.flush()
+            return 1
+
+        scene_durations: list[float] | None = None
+        if isinstance(voice_res, tuple):
+            voice_path, scene_durations = voice_res
+        else:
+            voice_path = voice_res
+
+        cost_tracker.record(
+            UsageRecord(
+                stage="voiceover",
+                model=config.tts_model,
+                detail="audio synthesis: no token usage reported by the API",
+            )
+        )
+        logger.info("stage voiceover: done (scene_durations=%s)", scene_durations)
+
+        # --- Audio-First Pipeline: Step 5: AUDIO GATE ---
+        def _regenerate_synced_voiceover() -> Path:
+            nonlocal scene_durations
+            if synced_voiceover_fn is not None:
+                res = synced_voiceover_fn(research.script, job.root, tts, config)
+            elif voiceover_fn is not None and voiceover_fn is not _voice_mod.generate_voiceover:
+                res = voiceover_fn(research.script, job.root, tts, config)
+            else:
+                res = _voice_mod.generate_synced_voiceover(research.script, job.root, tts, config)
+            if isinstance(res, tuple):
+                scene_durations = res[1]
+                return res[0]
+            return res
+
+        audio_result = audio_gate(job.voiceover_wav, _regenerate_synced_voiceover)
+        if audio_result.decision != AudioGateDecision.APPROVED:
+            preserved = audio_result.audio_path or job.voiceover_wav
+            sink.write(
+                f"produce: audio approval not obtained; stopping before video generation. "
+                f"Latest audio preserved at {preserved.resolve()}."
+                + (f" {audio_result.message}" if audio_result.message else "")
                 + "\n"
             )
             sink.flush()
             return 1
 
-        if gate.decision == VideoGateDecision.REGENERATE:
-            # Req 7.8: record feedback and regenerate the affected artifact.
-            regen = _generate_and_render(gate.feedback)
-            if not getattr(regen, "success", False):
-                phase = getattr(regen, "failed_phase", None)
-                detail = getattr(regen, "error_detail", None)
+        # --- Audio-First Pipeline: Step 6: generate + preview render animation (paced to audio) ---
+        def _generate_and_render_af(feedback: str | None) -> object:
+            logger.info("stage render: generating Manim animation code (paced to voiceover)%s",
+                        " (incorporating revision feedback)" if feedback else "")
+            codegen_kwargs: dict[str, Any] = {}
+            if feedback is not None and _accepts_param(generate_animation_fn, "feedback"):
+                codegen_kwargs["feedback"] = feedback
+            current_guidelines = resolve_guidelines(None, base_dir=job.root) or effective_guidelines
+            if current_guidelines is not None and _accepts_param(generate_animation_fn, "guidelines"):
+                codegen_kwargs["guidelines"] = current_guidelines
+            if scene_durations is not None and _accepts_param(generate_animation_fn, "scene_durations"):
+                codegen_kwargs["scene_durations"] = scene_durations
+
+            animation_path = generate_animation_fn(
+                research, job.root, llm, config, **codegen_kwargs
+            )
+            _record_llm_usage(cost_tracker, "animation_codegen", config.effective_code_model, llm)
+            logger.info(
+                "stage render: rendering fast low-res PREVIEW for the approval gate "
+                "(this can take a while; up to 300s per attempt, with repair retries)"
+            )
+            render_kwargs: dict[str, Any] = {}
+            if _accepts_param(render_fn, "preview"):
+                render_kwargs["preview"] = True
+            if _accepts_param(render_fn, "provider"):
+                render_kwargs["provider"] = llm
+            if current_guidelines is not None and _accepts_param(render_fn, "guidelines"):
+                render_kwargs["guidelines"] = current_guidelines
+            if scene_durations is not None and _accepts_param(render_fn, "expected_duration_s"):
+                render_kwargs["expected_duration_s"] = sum(scene_durations)
+
+            result = render_fn(animation_path, job.root, config, **render_kwargs)
+            logger.info(
+                "stage render: preview attempt finished (success=%s, attempts=%s, phase=%s)",
+                getattr(result, "success", None),
+                getattr(result, "attempts", None),
+                getattr(result, "failed_phase", None),
+            )
+            return result
+
+        render_result = _generate_and_render_af(None)
+        if not getattr(render_result, "success", False):
+            phase = getattr(render_result, "failed_phase", None)
+            detail = getattr(render_result, "error_detail", None)
+            sink.write(
+                f"produce: render failed (phase={phase}); stopping before the video "
+                f"gate. Existing artifacts preserved in {job.root.resolve()}. "
+                f"Detail: {detail}\n"
+            )
+            sink.flush()
+            return 1
+
+        # --- Audio-First Pipeline: Step 7: VIDEO GATE ---
+        approved_video_hash = (
+            hash_file(job.video_silent) if job.video_silent.is_file() else None
+        )
+        for _ in range(_MAX_VIDEO_REGEN_CYCLES + 1):
+            gate = video_gate(job.video_silent)
+
+            if gate.decision == VideoGateDecision.APPROVED:
+                break
+
+            if gate.decision in (VideoGateDecision.REJECTED, VideoGateDecision.TIMED_OUT):
                 sink.write(
-                    f"produce: re-render after revision failed (phase={phase}); "
-                    f"stopping. Existing artifacts preserved in "
-                    f"{job.root.resolve()}. Detail: {detail}\n"
+                    f"produce: video not approved ({gate.decision.value}); stopping "
+                    f"before final render. Existing artifacts preserved in "
+                    f"{job.root.resolve()}."
+                    + (f" {gate.message}" if gate.message else "")
+                    + "\n"
                 )
                 sink.flush()
                 return 1
-            # Req 7.9: re-run the gate only if the regenerated video CHANGED.
-            changed, new_hash = content_changed(job.video_silent, approved_video_hash)
-            approved_video_hash = new_hash
-            if not changed:
-                # Unchanged content needs no re-approval; the prior approval
-                # context does not apply here (we only reach REGENERATE on an
-                # explicit revise), so loop to re-gate on identical content is
-                # skipped and we proceed as approved.
-                break
-            # Changed: loop and re-run the video gate on the new video.
-            continue
+
+            if gate.decision == VideoGateDecision.REGENERATE:
+                regen = _generate_and_render_af(gate.feedback)
+                if not getattr(regen, "success", False):
+                    phase = getattr(regen, "failed_phase", None)
+                    detail = getattr(regen, "error_detail", None)
+                    sink.write(
+                        f"produce: re-render after revision failed (phase={phase}); "
+                        f"stopping. Existing artifacts preserved in "
+                        f"{job.root.resolve()}. Detail: {detail}\n"
+                    )
+                    sink.flush()
+                    return 1
+                changed, new_hash = content_changed(job.video_silent, approved_video_hash)
+                approved_video_hash = new_hash
+                if not changed:
+                    break
+                continue
+        else:
+            sink.write(
+                "produce: video gate did not reach approval within the revision "
+                f"limit; stopping. Existing artifacts preserved in {job.root.resolve()}.\n"
+            )
+            sink.flush()
+            return 1
+
+        # --- Audio-First Pipeline: Step 7b: FINAL full-quality render ---
+        logger.info(
+            "stage final-render: rendering approved animation at %dx%d@%g fps",
+            int(config.render_width), int(config.render_height), float(config.render_fps),
+        )
+        final_render_kwargs: dict[str, Any] = {}
+        if _accepts_param(render_fn, "preview"):
+            final_render_kwargs["preview"] = False
+        if _accepts_param(render_fn, "provider"):
+            final_render_kwargs["provider"] = llm
+        current_guidelines = resolve_guidelines(None, base_dir=job.root) or effective_guidelines
+        if current_guidelines is not None and _accepts_param(render_fn, "guidelines"):
+            final_render_kwargs["guidelines"] = current_guidelines
+        if scene_durations is not None and _accepts_param(render_fn, "expected_duration_s"):
+            final_render_kwargs["expected_duration_s"] = sum(scene_durations)
+
+        final_render = render_fn(
+            job.animation_py, job.root, config, **final_render_kwargs
+        )
+        logger.info(
+            "stage final-render: finished (success=%s, attempts=%s, phase=%s)",
+            getattr(final_render, "success", None),
+            getattr(final_render, "attempts", None),
+            getattr(final_render, "failed_phase", None),
+        )
+        if not getattr(final_render, "success", False):
+            phase = getattr(final_render, "failed_phase", None)
+            detail = getattr(final_render, "error_detail", None)
+            logger.error("stage final-render: failed (phase=%s): %s", phase, detail)
+            logger.info("%s", cost_tracker.summary())
+            sink.write(
+                f"produce: final full-quality render failed (phase={phase}); stopping "
+                f"after video approval. Existing artifacts preserved in "
+                f"{job.root.resolve()}. Detail: {detail}\n"
+            )
+            sink.flush()
+            return 1
     else:
-        # Exhausted the regeneration safeguard without a terminal APPROVE.
-        sink.write(
-            "produce: video gate did not reach approval within the revision "
-            f"limit; stopping. Existing artifacts preserved in {job.root.resolve()}.\n"
-        )
-        sink.flush()
-        return 1
+        # --- Step 4: generate + validate + render the silent video (Req 2, 3).
+        #     A REGENERATE at the video gate re-enters here.
+        def _generate_and_render(feedback: str | None) -> object:
+            """Generate animation code (optionally with gate feedback) and render it.
 
-    # --- Step 5b: FINAL render (Req 3.3). The gate approved a fast low-res
-    #     PREVIEW; now re-render the SAME approved animation.py at the configured
-    #     1920x1080 @ 30fps so the video that gets voiced over and assembled is
-    #     the full-quality output. The approved animation is unchanged, so no
-    #     re-approval is needed (Req 7.9). ---
-    logger.info(
-        "stage final-render: rendering approved animation at %dx%d@%g fps",
-        int(config.render_width), int(config.render_height), float(config.render_fps),
-    )
-    final_render = render_fn(
-        job.animation_py, job.root, config, provider=llm, preview=False
-    )
-    logger.info(
-        "stage final-render: finished (success=%s, attempts=%s, phase=%s)",
-        getattr(final_render, "success", None),
-        getattr(final_render, "attempts", None),
-        getattr(final_render, "failed_phase", None),
-    )
-    if not getattr(final_render, "success", False):
-        phase = getattr(final_render, "failed_phase", None)
-        detail = getattr(final_render, "error_detail", None)
-        logger.error("stage final-render: failed (phase=%s): %s", phase, detail)
-        logger.info("%s", cost_tracker.summary())
-        sink.write(
-            f"produce: final full-quality render failed (phase={phase}); stopping "
-            f"after video approval. Existing artifacts preserved in "
-            f"{job.root.resolve()}. Detail: {detail}\n"
-        )
-        sink.flush()
-        return 1
+            ``feedback`` is the REVISE feedback recorded at the video gate; it is
+            threaded into the codegen call when supported so the regenerated
+            animation incorporates the human's revision (Req 7.8). Returns the
+            worker module's RenderResult.
+            """
+            logger.info("stage render: generating Manim animation code%s",
+                        " (incorporating revision feedback)" if feedback else "")
+            codegen_kwargs: dict[str, Any] = {}
+            if feedback is not None and _accepts_param(generate_animation_fn, "feedback"):
+                codegen_kwargs["feedback"] = feedback
+            # Check if user updated artifacts/<job-id>/guidelines.txt during a revision gate
+            current_guidelines = resolve_guidelines(None, base_dir=job.root) or effective_guidelines
+            if current_guidelines is not None and _accepts_param(generate_animation_fn, "guidelines"):
+                codegen_kwargs["guidelines"] = current_guidelines
+            animation_path = generate_animation_fn(
+                research, job.root, llm, config, **codegen_kwargs
+            )
+            _record_llm_usage(cost_tracker, "animation_codegen", config.effective_code_model, llm)
+            logger.info(
+                "stage render: rendering fast low-res PREVIEW for the approval gate "
+                "(this can take a while; up to 300s per attempt, with repair retries)"
+            )
+            render_kwargs: dict[str, Any] = {}
+            if _accepts_param(render_fn, "preview"):
+                render_kwargs["preview"] = True
+            if _accepts_param(render_fn, "provider"):
+                render_kwargs["provider"] = llm
+            if current_guidelines is not None and _accepts_param(render_fn, "guidelines"):
+                render_kwargs["guidelines"] = current_guidelines
+            result = render_fn(animation_path, job.root, config, **render_kwargs)
+            logger.info(
+                "stage render: preview attempt finished (success=%s, attempts=%s, phase=%s)",
+                getattr(result, "success", None),
+                getattr(result, "attempts", None),
+                getattr(result, "failed_phase", None),
+            )
+            return result
 
-    # --- Step 6: voiceover (Req 5). Only reached after an explicit video APPROVE.
-    logger.info("stage voiceover: synthesizing narration via TTS (verbatim)")
-    try:
-        voiceover_fn(research.script, job.root, tts, config)
-    except Exception as exc:  # noqa: BLE001 - VoiceoverError (and any failure) stops
-        logger.error("stage voiceover: failed: %s", exc)
-        logger.info("%s", cost_tracker.summary())
-        sink.write(
-            f"produce: voiceover generation failed; stopping before the audio "
-            f"gate. Existing artifacts preserved in {job.root.resolve()}. "
-            f"Detail: {exc}\n"
-        )
-        sink.flush()
-        return 1
-    # TTS (audio/speech) returns no token usage; record the stage for the report
-    # so the cost summary lists every paid stage, with token/cost shown as n/a.
-    cost_tracker.record(
-        UsageRecord(
-            stage="voiceover",
-            model=config.tts_model,
-            detail="audio synthesis: no token usage reported by the API",
-        )
-    )
-    logger.info("stage voiceover: done")
+        render_result = _generate_and_render(None)
+        if not getattr(render_result, "success", False):
+            phase = getattr(render_result, "failed_phase", None)
+            detail = getattr(render_result, "error_detail", None)
+            sink.write(
+                f"produce: render failed (phase={phase}); stopping before the video "
+                f"gate. Existing artifacts preserved in {job.root.resolve()}. "
+                f"Detail: {detail}\n"
+            )
+            sink.flush()
+            return 1
 
-    # --- Step 7: AUDIO GATE (Req 6). Never invokes assembly while awaiting;
-    #     the regenerate seam re-synthesizes the voiceover (Req 6.5, 7.8). ---
-    def _regenerate_voiceover() -> Path:
-        """Re-synthesize the voiceover for the audio gate's regenerate seam."""
-        return voiceover_fn(research.script, job.root, tts, config)
-
-    audio_result = audio_gate(job.voiceover_wav, _regenerate_voiceover)
-    if audio_result.decision != AudioGateDecision.APPROVED:
-        # Req 6.3/6.7: approval not obtained -> do NOT invoke assembly; preserve
-        # the most recently generated audio.
-        preserved = audio_result.audio_path or job.voiceover_wav
-        sink.write(
-            f"produce: audio approval not obtained; stopping before assembly. "
-            f"Latest audio preserved at {preserved.resolve()}."
-            + (f" {audio_result.message}" if audio_result.message else "")
-            + "\n"
+        # --- Step 5: VIDEO GATE (Req 4). Never invokes the Voice_Module while
+        #     awaiting; REGENERATE loops back into generate+render and re-gates only
+        #     if the regenerated video changed (Req 7.9). ---
+        # Snapshot the just-rendered (and about-to-be-reviewed) video so a later
+        # regeneration can be compared for a content change (Req 7.9).
+        approved_video_hash = (
+            hash_file(job.video_silent) if job.video_silent.is_file() else None
         )
-        sink.flush()
-        return 1
+        for _ in range(_MAX_VIDEO_REGEN_CYCLES + 1):
+            gate = video_gate(job.video_silent)
+
+            if gate.decision == VideoGateDecision.APPROVED:
+                break
+
+            if gate.decision in (VideoGateDecision.REJECTED, VideoGateDecision.TIMED_OUT):
+                # Req 4.3/4.7/4.8: stop WITHOUT invoking the Voice_Module; preserve.
+                sink.write(
+                    f"produce: video not approved ({gate.decision.value}); stopping "
+                    f"before voiceover. Existing artifacts preserved in "
+                    f"{job.root.resolve()}."
+                    + (f" {gate.message}" if gate.message else "")
+                    + "\n"
+                )
+                sink.flush()
+                return 1
+
+            if gate.decision == VideoGateDecision.REGENERATE:
+                # Req 7.8: record feedback and regenerate the affected artifact.
+                regen = _generate_and_render(gate.feedback)
+                if not getattr(regen, "success", False):
+                    phase = getattr(regen, "failed_phase", None)
+                    detail = getattr(regen, "error_detail", None)
+                    sink.write(
+                        f"produce: re-render after revision failed (phase={phase}); "
+                        f"stopping. Existing artifacts preserved in "
+                        f"{job.root.resolve()}. Detail: {detail}\n"
+                    )
+                    sink.flush()
+                    return 1
+                # Req 7.9: re-run the gate only if the regenerated video CHANGED.
+                changed, new_hash = content_changed(job.video_silent, approved_video_hash)
+                approved_video_hash = new_hash
+                if not changed:
+                    # Unchanged content needs no re-approval; the prior approval
+                    # context does not apply here (we only reach REGENERATE on an
+                    # explicit revise), so loop to re-gate on identical content is
+                    # skipped and we proceed as approved.
+                    break
+                # Changed: loop and re-run the video gate on the new video.
+                continue
+        else:
+            # Exhausted the regeneration safeguard without a terminal APPROVE.
+            sink.write(
+                "produce: video gate did not reach approval within the revision "
+                f"limit; stopping. Existing artifacts preserved in {job.root.resolve()}.\n"
+            )
+            sink.flush()
+            return 1
+
+        # --- Step 5b: FINAL render (Req 3.3). The gate approved a fast low-res
+        #     PREVIEW; now re-render the SAME approved animation.py at the configured
+        #     1920x1080 @ 30fps so the video that gets voiced over and assembled is
+        #     the full-quality output. The approved animation is unchanged, so no
+        #     re-approval is needed (Req 7.9). ---
+        logger.info(
+            "stage final-render: rendering approved animation at %dx%d@%g fps",
+            int(config.render_width), int(config.render_height), float(config.render_fps),
+        )
+        final_render_kwargs: dict[str, Any] = {}
+        if _accepts_param(render_fn, "preview"):
+            final_render_kwargs["preview"] = False
+        if _accepts_param(render_fn, "provider"):
+            final_render_kwargs["provider"] = llm
+        current_guidelines = resolve_guidelines(None, base_dir=job.root) or effective_guidelines
+        if current_guidelines is not None and _accepts_param(render_fn, "guidelines"):
+            final_render_kwargs["guidelines"] = current_guidelines
+        final_render = render_fn(
+            job.animation_py, job.root, config, **final_render_kwargs
+        )
+        logger.info(
+            "stage final-render: finished (success=%s, attempts=%s, phase=%s)",
+            getattr(final_render, "success", None),
+            getattr(final_render, "attempts", None),
+            getattr(final_render, "failed_phase", None),
+        )
+        if not getattr(final_render, "success", False):
+            phase = getattr(final_render, "failed_phase", None)
+            detail = getattr(final_render, "error_detail", None)
+            logger.error("stage final-render: failed (phase=%s): %s", phase, detail)
+            logger.info("%s", cost_tracker.summary())
+            sink.write(
+                f"produce: final full-quality render failed (phase={phase}); stopping "
+                f"after video approval. Existing artifacts preserved in "
+                f"{job.root.resolve()}. Detail: {detail}\n"
+            )
+            sink.flush()
+            return 1
+
+        # --- Step 6: voiceover (Req 5). Only reached after an explicit video APPROVE.
+        logger.info("stage voiceover: synthesizing narration via TTS (verbatim)")
+        try:
+            voiceover_fn(research.script, job.root, tts, config)
+        except Exception as exc:  # noqa: BLE001 - VoiceoverError (and any failure) stops
+            logger.error("stage voiceover: failed: %s", exc)
+            logger.info("%s", cost_tracker.summary())
+            sink.write(
+                f"produce: voiceover generation failed; stopping before the audio "
+                f"gate. Existing artifacts preserved in {job.root.resolve()}. "
+                f"Detail: {exc}\n"
+            )
+            sink.flush()
+            return 1
+        # TTS (audio/speech) returns no token usage; record the stage for the report
+        # so the cost summary lists every paid stage, with token/cost shown as n/a.
+        cost_tracker.record(
+            UsageRecord(
+                stage="voiceover",
+                model=config.tts_model,
+                detail="audio synthesis: no token usage reported by the API",
+            )
+        )
+        logger.info("stage voiceover: done")
+
+        # --- Step 7: AUDIO GATE (Req 6). Never invokes assembly while awaiting;
+        #     the regenerate seam re-synthesizes the voiceover (Req 6.5, 7.8). ---
+        def _regenerate_voiceover() -> Path:
+            """Re-synthesize the voiceover for the audio gate's regenerate seam."""
+            return voiceover_fn(research.script, job.root, tts, config)
+
+        audio_result = audio_gate(job.voiceover_wav, _regenerate_voiceover)
+        if audio_result.decision != AudioGateDecision.APPROVED:
+            # Req 6.3/6.7: approval not obtained -> do NOT invoke assembly; preserve
+            # the most recently generated audio.
+            preserved = audio_result.audio_path or job.voiceover_wav
+            sink.write(
+                f"produce: audio approval not obtained; stopping before assembly. "
+                f"Latest audio preserved at {preserved.resolve()}."
+                + (f" {audio_result.message}" if audio_result.message else "")
+                + "\n"
+            )
+            sink.flush()
+            return 1
 
     # --- Step 8: FFmpeg assembly (Req 8). Only reached after an audio APPROVE.
     logger.info("stage assembly: muxing silent video + narration into final.mp4")
@@ -2252,6 +2491,7 @@ def run_render(
     job_id: str,
     config: Config,
     *,
+    guidelines: str | None = None,
     llm_provider: LLMProviderT | None = None,
     generate_animation_fn: Callable[..., Path] | None = None,
     render_fn: Callable[..., object] | None = None,
@@ -2306,6 +2546,16 @@ def run_render(
     # --- Step 2: resolve the EXISTING job's paths (no new Job_Directory).
     job = resolve_job_paths(job_id, config.output_dir)
 
+    # Resolve per-job guidelines: explicit argument takes precedence; otherwise
+    # auto-detect guidelines.txt inside this job's root (artifacts/<job-id>/guidelines.txt).
+    from .render_video import resolve_guidelines
+    effective_guidelines = resolve_guidelines(guidelines, base_dir=job.root)
+    if effective_guidelines and guidelines is not None and not (job.root / "guidelines.txt").is_file():
+        try:
+            (job.root / "guidelines.txt").write_text(effective_guidelines, encoding="utf-8")
+        except OSError:
+            pass
+
     # --- Step 3: reuse valid upstream research; stop (naming it) on first bad
     #     one, preserving every existing artifact (Req 10.5, 10.6). ---
     try:
@@ -2343,14 +2593,24 @@ def run_render(
     tracker = CostTracker()
     try:
         logger.info("stage render: generating Manim animation code")
-        animation_path = generate_animation_fn(research, job.root, llm, config)
+        codegen_kwargs: dict[str, Any] = {}
+        if effective_guidelines is not None and _accepts_param(generate_animation_fn, "guidelines"):
+            codegen_kwargs["guidelines"] = effective_guidelines
+        animation_path = generate_animation_fn(
+            research, job.root, llm, config, **codegen_kwargs
+        )
         _record_llm_usage(tracker, "animation_codegen", config.llm_model, llm)
         logger.info(
             "stage render: rendering silent video at %dx%d@%g fps "
             "(this can take a while; up to 300s per attempt, with repair retries)",
             int(config.render_width), int(config.render_height), float(config.render_fps),
         )
-        render_result = render_fn(animation_path, job.root, config, provider=llm)
+        render_kwargs: dict[str, Any] = {}
+        if _accepts_param(render_fn, "provider"):
+            render_kwargs["provider"] = llm
+        if effective_guidelines is not None and _accepts_param(render_fn, "guidelines"):
+            render_kwargs["guidelines"] = effective_guidelines
+        render_result = render_fn(animation_path, job.root, config, **render_kwargs)
         logger.info(
             "stage render: attempt finished (success=%s, attempts=%s, phase=%s)",
             getattr(render_result, "success", None),
@@ -2852,6 +3112,11 @@ def build_parser() -> argparse.ArgumentParser:
     produce = subparsers.add_parser("produce", help="run the full topic -> MP4 pipeline")
     produce.add_argument("--topic", required=True, help="the topic to produce a video for")
     produce.add_argument(
+        "--guidelines",
+        default=None,
+        help="custom prompt guidelines or path to a guidelines text file for animation code generation",
+    )
+    produce.add_argument(
         "--audio-speed",
         type=float,
         default=None,
@@ -2870,12 +3135,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=True,
         help="disable interactive prompts during assembly",
     )
+    produce.add_argument(
+        "--audio-first",
+        dest="audio_first",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="generate voiceover first and pace scene animations to match exact voiceover durations (default: True)",
+    )
 
     research = subparsers.add_parser("research", help="create a job and research a topic")
     research.add_argument("--topic", required=True, help="the topic to research")
 
     render = subparsers.add_parser("render", help="resume a job: generate + render the silent video")
     render.add_argument("--job-id", dest="job_id", required=True, help="the Job_Id to resume")
+    render.add_argument(
+        "--guidelines",
+        default=None,
+        help="custom prompt guidelines or path to a guidelines text file for animation code generation",
+    )
 
     voice = subparsers.add_parser("voice", help="resume a job: generate the voiceover")
     voice.add_argument("--job-id", dest="job_id", required=True, help="the Job_Id to resume")
@@ -3009,11 +3286,19 @@ def main(argv: list[str] | None = None) -> int:
     # run_voice (14.4) remain stubs but share the (value, config) signature so
     # the dispatch is uniform.
     if args.command == "produce":
-        return run_produce(args.topic, config)
+        guidelines_val = getattr(args, "guidelines", None)
+        kwargs: dict[str, Any] = {}
+        if _accepts_param(run_produce, "guidelines"):
+            kwargs["guidelines"] = guidelines_val
+        if _accepts_param(run_produce, "audio_first"):
+            kwargs["audio_first"] = getattr(args, "audio_first", True)
+        return run_produce(args.topic, config, **kwargs)
     if args.command == "research":
         return run_research(args.topic, config)
     if args.command == "render":
-        return run_render(args.job_id, config)
+        guidelines_val = getattr(args, "guidelines", None)
+        kwargs = {"guidelines": guidelines_val} if _accepts_param(run_render, "guidelines") else {}
+        return run_render(args.job_id, config, **kwargs)
     if args.command == "voice":
         return run_voice(args.job_id, config)
     if args.command == "assemble":

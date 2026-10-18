@@ -1,0 +1,26 @@
+# Animation & Visual Style Guidelines for Manim Code Generation
+# Copy this file to `guidelines.txt` in your project root or pass via `--guidelines <file_or_text>`
+
+## Visual Style & Aesthetics
+- Minimalist, modern technical aesthetic with high contrast.
+- Clean layout: keep content inside safe margins (>= 0.6 units from edges).
+- Never allow text or shapes to overlap or clip outside camera bounds.
+- Use VGroup/Group with `.arrange()` to maintain clean spacing between elements.
+
+## Color Palette
+- Background: Dark slate / charcoal (e.g., `#0F172A` or `#1E293B`).
+- Primary Text: Crisp off-white (`#F8FAFC`).
+- Primary Accents: Cyan / Electric Blue (`#38BDF8`, `#0284C7`).
+- Secondary Accents: Emerald Green (`#34D399`) for success/active states, Amber/Orange (`#F59E0B`) for warnings/highlights.
+- Muted / Secondary Text: Light Slate (`#94A3B8`).
+
+## Typography & Text
+- Use Text mobjects with clean, readable styling.
+- Keep titles and labels concise (avoid multi-line paragraphs in animation).
+- Position titles consistently at `UP * 3` or `to_edge(UP)`.
+
+## Animation Pacing & Flow
+- Prefer clear, smooth transitions: `FadeIn`, `FadeOut`, `Create`, `Transform`, `Write`.
+- Keep animation run_time between 0.8s and 1.5s for readability.
+- Synchronize with narration budget: distribute `self.wait(...)` pauses after visual actions so viewers can digest each concept.
+- Clear or transition out previous scene elements before introducing the next scene's elements.

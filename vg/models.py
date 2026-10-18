@@ -209,6 +209,7 @@ class JobPaths:                                      # resolved artifact paths f
     final_mp4: Path                                  # assembly stage: final.mp4
     thumbnail_png: Path | None = None                # thumbnail stage: thumbnail.png
     description_md: Path | None = None               # description stage: description.md
+    guidelines_txt: Path | None = None               # custom guidelines: guidelines.txt
 
 # Fixed marker substituted for secret values in all output (Req 11.5).
 REDACTION_MARKER = "***REDACTED***"

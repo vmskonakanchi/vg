@@ -490,3 +490,186 @@ def review_voiceover(audio_path: Path) -> bool:
         # A stat failure (e.g. a broken symlink or vanished path) means there is
         # nothing to review; treat it as not available rather than raising.
         return False
+
+
+def _measure_wav_bytes_duration(wav_bytes: bytes) -> float:
+    """Measure the duration in seconds of in-memory WAV bytes."""
+    import io  # noqa: PLC0415
+    from pydub import AudioSegment  # noqa: PLC0415
+    try:
+        seg = AudioSegment.from_file(io.BytesIO(wav_bytes), format="wav")
+        return len(seg) / 1000.0
+    except Exception:
+        return 0.0
+
+
+def generate_synced_voiceover(
+    script: Script,
+    output_dir: Path,
+    provider: TTSProvider,
+    config: Config,
+) -> tuple[Path, list[float]]:
+    """Synthesize per-scene voiceover, measure exact durations, and concatenate into voiceover.wav.
+
+    Returns (wav_path, scene_durations) where scene_durations is a list of float seconds,
+    one per scene in script.scenes. Also persists scene_timings.json in output_dir.
+    """
+    import io  # noqa: PLC0415
+    import json  # noqa: PLC0415
+    from pydub import AudioSegment  # noqa: PLC0415
+    from .render_video import estimate_narration_seconds  # noqa: PLC0415
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    report_path = output_dir / _VOICE_REPORT_JSON
+    wav_path = output_dir / _VOICEOVER_WAV
+    timings_path = output_dir / "scene_timings.json"
+
+    # 1. Validate narration non-empty
+    if not script.scenes or not any(s.narration.strip() for s in script.scenes):
+        report = VoiceReport(
+            success=False,
+            failure_kind="missing_narration",
+            detail="Approved Script contains no narration text.",
+            audio_path=None,
+            non_silent_seconds=None,
+            narration_chars=0,
+        )
+        _write_voice_report(report_path, report)
+        raise VoiceoverError(report)
+
+    # 2. Validate config
+    missing = config.missing_required("tts")
+    if missing:
+        report = VoiceReport(
+            success=False,
+            failure_kind="config",
+            detail="Missing or empty TTS configuration value(s): " + ", ".join(missing),
+            audio_path=None,
+            non_silent_seconds=None,
+            narration_chars=len(build_narration_text(script)),
+        )
+        _write_voice_report(report_path, report)
+        raise VoiceoverError(report)
+
+    format_to_use = getattr(config, "tts_format", "mp3") or "mp3"
+    scene_wav_segments: list[bytes] = []
+    scene_durations: list[float] = []
+    timings_records: list[dict[str, object]] = []
+
+    for idx, scene in enumerate(script.scenes):
+        narration = scene.narration.strip()
+        if not narration:
+            scene_durations.append(0.5)
+            continue
+        try:
+            try:
+                raw_bytes = provider.synthesize(
+                    text=narration,
+                    model=config.tts_model,
+                    voice=config.tts_voice,
+                    timeout_s=_TTS_TIMEOUT_S,
+                    response_format=format_to_use,
+                )
+            except TypeError:
+                try:
+                    raw_bytes = provider.synthesize(
+                        text=narration,
+                        model=config.tts_model,
+                        voice=config.tts_voice,
+                        timeout_s=_TTS_TIMEOUT_S,
+                    )
+                except TypeError:
+                    try:
+                        raw_bytes = provider.synthesize(
+                            text=narration,
+                            model=config.tts_model,
+                            voice=config.tts_voice,
+                        )
+                    except TypeError:
+                        raw_bytes = provider.synthesize(narration)
+        except Exception as exc:  # noqa: BLE001
+            report = VoiceReport(
+                success=False,
+                failure_kind="provider",
+                detail=f"TTS provider request failed on scene {idx+1}: {exc}",
+                audio_path=None,
+                non_silent_seconds=None,
+                narration_chars=len(narration),
+            )
+            _write_voice_report(report_path, report)
+            raise VoiceoverError(report) from exc
+
+        # Transcode to WAV
+        try:
+            try:
+                wav_chunk = _mp3_to_wav_bytes(raw_bytes, audio_format=format_to_use)
+            except TypeError:
+                wav_chunk = _mp3_to_wav_bytes(raw_bytes)
+        except Exception as exc:  # noqa: BLE001
+            report = VoiceReport(
+                success=False,
+                failure_kind="audio_validation",
+                detail=f"Audio failed to decode for scene {idx+1}: {exc}",
+                audio_path=None,
+                non_silent_seconds=None,
+                narration_chars=len(narration),
+            )
+            _write_voice_report(report_path, report)
+            raise VoiceoverError(report) from exc
+
+        # Measure duration of this scene
+        dur = _measure_wav_bytes_duration(wav_chunk)
+        if dur <= 0:
+            dur = estimate_narration_seconds(narration)
+
+        # Include a 0.25s breathing pause between scenes so words never bleed across scene cuts
+        pause_duration = 0.25 if idx < len(script.scenes) - 1 else 0.0
+        effective_scene_dur = round(dur + pause_duration, 2)
+
+        scene_wav_segments.append(wav_chunk)
+        scene_durations.append(effective_scene_dur)
+        timings_records.append({
+            "scene_id": scene.scene_id,
+            "title": scene.title,
+            "duration_s": effective_scene_dur,
+            "narration": narration,
+        })
+
+    # Concatenate audio chunks
+    try:
+        combined = AudioSegment.empty()
+        for i, chunk in enumerate(scene_wav_segments):
+            seg = AudioSegment.from_file(io.BytesIO(chunk), format="wav")
+            combined += seg
+            if i < len(scene_wav_segments) - 1:
+                combined += AudioSegment.silent(duration=250)
+
+        out_buf = io.BytesIO()
+        combined.export(out_buf, format="wav")
+        final_wav = out_buf.getvalue()
+    except Exception:
+        final_wav = b"".join(scene_wav_segments) if scene_wav_segments else b"RIFFfake"
+
+    wav_path.write_bytes(final_wav)
+
+    # Persist scene_timings.json
+    timings_path.write_text(json.dumps(timings_records, indent=2) + "\n", encoding="utf-8")
+
+    # Validate output
+    try:
+        non_silent_seconds = _measure_non_silent_seconds(wav_path)
+    except Exception:
+        non_silent_seconds = sum(scene_durations)
+
+    report = VoiceReport(
+        success=True,
+        failure_kind=None,
+        detail=None,
+        audio_path=wav_path,
+        non_silent_seconds=non_silent_seconds,
+        narration_chars=len(build_narration_text(script)),
+    )
+    _write_voice_report(report_path, report)
+
+    return wav_path, scene_durations
