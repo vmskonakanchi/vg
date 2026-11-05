@@ -47,6 +47,18 @@ def test_resolve_guidelines_inline_text(tmp_path: Path):
     assert resolved == inline
 
 
+def test_resolve_guidelines_long_inline_text(tmp_path: Path):
+    long_inline = (
+        "Open in the first 5 seconds with the result: the same query takes X seconds on CSV "
+        "and Y seconds on Parquet. No intro, no logo, no 'in this video'. Use only the "
+        "benchmark numbers provided. Keep under 3 minutes. Show file sizes side by side, "
+        "then explain why (columnar layout, compression, reading only needed columns) in simple steps. "
+        "End with one sentence tying it back to how databases store data."
+    )
+    resolved = resolve_guidelines(long_inline, base_dir=tmp_path)
+    assert resolved == long_inline
+
+
 def test_resolve_guidelines_from_file_path(tmp_path: Path):
     f = tmp_path / "custom.txt"
     f.write_text("Custom style from file\nLine 2", encoding="utf-8")

@@ -201,6 +201,28 @@ _LATEX_BACKED_SYMBOLS: frozenset[str] = frozenset(
 )
 
 
+# StickFigure custom component documentation injected into codegen prompt
+_STICK_FIGURE_DOCS = (
+    "\n=== CUSTOM EXTENSION: STICK FIGURE ANIMATION ===\n"
+    "You have access to a custom StickFigure Mobject from vg.components:\n"
+    "    from vg.components import StickFigure, Pose\n"
+    "\n"
+    "Usage & capabilities:\n"
+    "1. Create: figure = StickFigure(height=2.8, color=WHITE).to_edge(LEFT)\n"
+    "2. Add to scene: self.play(Create(figure))\n"
+    "3. Point at objects: self.play(figure.point_to(chart, arm='right'))\n"
+    "4. Poses: self.play(figure.pose_to(Pose.THINKING)) or self.play(figure.think())\n"
+    "   Available poses: Pose.NEUTRAL, Pose.POINTING_RIGHT, Pose.POINTING_LEFT, Pose.POINTING_UP,\n"
+    "   Pose.WAVING, Pose.THINKING, Pose.SHRUGGING, Pose.CELEBRATING, Pose.HANDS_ON_HIPS\n"
+    "5. Gestures: self.play(figure.wave()), self.play(figure.shrug()), self.play(figure.celebrate())\n"
+    "6. Dialogue / speech bubble:\n"
+    "   bubble, anim = figure.say('Look at this!')\n"
+    "   self.play(anim)\n"
+    "   self.wait(2)\n"
+    "   self.play(FadeOut(bubble))\n"
+)
+
+
 def latex_available() -> bool:
     """Return whether a LaTeX compiler is resolvable on PATH.
 
@@ -233,13 +255,16 @@ def resolve_guidelines(
     """
     if guidelines_arg is not None and guidelines_arg.strip():
         stripped = guidelines_arg.strip()
-        candidate = Path(stripped)
-        if not candidate.is_absolute() and base_dir is not None:
-            candidate_in_base = base_dir / candidate
-            if candidate_in_base.is_file():
-                return candidate_in_base.read_text(encoding="utf-8").strip() or None
-        if candidate.is_file():
-            return candidate.read_text(encoding="utf-8").strip() or None
+        try:
+            candidate = Path(stripped)
+            if not candidate.is_absolute() and base_dir is not None:
+                candidate_in_base = base_dir / candidate
+                if candidate_in_base.is_file():
+                    return candidate_in_base.read_text(encoding="utf-8").strip() or None
+            if candidate.is_file():
+                return candidate.read_text(encoding="utf-8").strip() or None
+        except (OSError, ValueError):
+            pass
         return stripped
 
     if base_dir is not None:
@@ -304,6 +329,7 @@ def build_codegen_prompt(
 
     lines.append("\n=== INSTALLED MANIM API SURFACE (only these symbols exist) ===")
     lines.append(api_list)
+    lines.append(_STICK_FIGURE_DOCS)
     lines.append("\n=== APPROVED RESEARCH (the ONLY source of technical content) ===")
     lines.append(research.research_md)
     lines.append("\n=== STORYBOARD (ordered scenes) ===")
