@@ -5,11 +5,16 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "fastapi>=0.162.4",
+    "httpx>=0.28.1",
+    "jinja2>=3.1.6",
     "manim==0.22.0",
     "openai==3.29.0",
     "pydantic==2.14.1",
     "pydantic-settings>=2.0",
     "pydub",
+    "python-multipart>=0.0.33",
+    "uvicorn>=0.54.0",
 ]
 
 [dependency-groups]

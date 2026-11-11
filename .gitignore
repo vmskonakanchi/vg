@@ -12,6 +12,7 @@ wheels/
 # Application Related
 .env
 artifacts/**
+media/
 
 # macOS
 .DS_Store

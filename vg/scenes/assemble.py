@@ -5,7 +5,7 @@ import logging
 import subprocess
 from pathlib import Path
 
-from vg.main import check_ffmpeg_available, validate_final
+from vg.core_utils import check_ffmpeg_available, validate_final
 
 from .models import ProjectPaths, SceneProject
 from .project import get_scene_paths, save_project

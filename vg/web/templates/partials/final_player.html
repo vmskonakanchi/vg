@@ -1,0 +1,56 @@
+{% if has_final %}
+<div x-data="{ showModal: true }" x-show="showModal" class="border-b border-emerald-500/30 bg-emerald-950/20 px-6 py-4">
+  <div class="max-w-5xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+      </div>
+      <div>
+        <h3 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+          Final Video Assembled Successfully!
+        </h3>
+        <p class="text-xs text-slate-400 mt-0.5">
+          All scene clips have been stitched into <span class="font-mono text-emerald-400">final.mp4</span>.
+        </p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2 shrink-0">
+      <a 
+        href="/media/{{ project.job_id }}/final.mp4" 
+        target="_blank"
+        class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs flex items-center gap-1.5 transition-colors shadow-sm">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/></svg>
+        Watch in New Tab
+      </a>
+      <a 
+        href="/media/{{ project.job_id }}/final.mp4" 
+        download="{{ project.job_id }}-final.mp4"
+        class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-medium text-xs flex items-center gap-1.5 transition-colors">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+        Download
+      </a>
+      <button 
+        @click="showModal = false"
+        class="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 transition-colors">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+{% elif error_msg %}
+<div class="border-b border-rose-500/30 bg-rose-950/20 px-6 py-4" x-data="{ showErr: true }" x-show="showErr">
+  <div class="max-w-5xl mx-auto flex items-center justify-between gap-4">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-full bg-rose-500/20 text-rose-400 flex items-center justify-center shrink-0">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+      </div>
+      <div>
+        <h4 class="text-xs font-bold text-rose-300">Assembly Failed</h4>
+        <p class="text-xs text-rose-400 font-mono mt-0.5">{{ error_msg }}</p>
+      </div>
+    </div>
+    <button @click="showErr = false" class="text-slate-400 hover:text-slate-200 text-xs">Dismiss</button>
+  </div>
+</div>
+{% endif %}

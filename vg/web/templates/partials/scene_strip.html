@@ -1,0 +1,64 @@
+<div class="flex items-center gap-3 min-w-max" x-data="{ active: '{{ active_scene_id }}' }">
+  {% for s in scenes %}
+  <button 
+    @click="active = '{{ s.scene_id }}'"
+    hx-get="/api/projects/{{ project.job_id }}/scenes/{{ s.scene_id }}"
+    hx-target="#scene-inspector"
+    :class="active === '{{ s.scene_id }}' ? 'border-emerald-500/80 bg-slate-800/90 shadow-lg ring-1 ring-emerald-500/30' : 'border-slate-800 bg-slate-900/60 hover:bg-slate-800/50 hover:border-slate-700'"
+    class="text-left w-56 p-3 rounded-xl border transition-all shrink-0 group relative cursor-pointer">
+    
+    <div class="flex items-center justify-between text-xs mb-1.5">
+      <span class="font-bold tracking-wider text-slate-400 group-hover:text-slate-300">
+        SCENE {{ s.order }}
+      </span>
+      {% if s.duration_s %}
+      <span class="font-mono text-emerald-400 font-medium bg-emerald-500/10 px-1.5 py-0.5 rounded text-[11px]">
+        {{ "%.1f" | format(s.duration_s) }}s
+      </span>
+      {% else %}
+      <span class="text-slate-400 font-mono text-[11px]">—</span>
+      {% endif %}
+    </div>
+
+    <h4 class="font-semibold text-slate-200 text-sm line-clamp-1 group-hover:text-emerald-400 transition-colors">
+      {{ s.title }}
+    </h4>
+
+    <div class="mt-2.5 flex items-center justify-between">
+      <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium uppercase tracking-wider
+        {% if s.status == 'approved' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30
+        {% elif s.status == 'video_ready' %}bg-indigo-500/15 text-indigo-400 border border-indigo-500/30
+        {% elif s.status == 'audio_ready' %}bg-purple-500/15 text-purple-400 border border-purple-500/30
+        {% elif s.status == 'failed' %}bg-rose-500/15 text-rose-400 border border-rose-500/30
+        {% else %}bg-slate-800 text-slate-400 border border-slate-700{% endif %}">
+        {{ s.status }}
+      </span>
+
+      <!-- Mini indicator if clip exists -->
+      <span class="text-[11px] text-slate-400 flex items-center gap-1">
+        {% if s.status in ['video_ready', 'approved'] %}
+        <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+        {% elif s.status == 'audio_ready' %}
+        <svg class="w-3.5 h-3.5 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 100-6 3 3 0 000 6z"/></svg>
+        {% endif %}
+      </span>
+    </div>
+  </button>
+  {% endfor %}
+
+  <!-- Add Scene Button -->
+  <form 
+    hx-post="/api/projects/{{ project.job_id }}/scenes/add" 
+    hx-target="#scene-inspector"
+    class="shrink-0">
+    <input type="hidden" name="title" value="New Scene">
+    <input type="hidden" name="narration" value="Provide clear, concise explanation narration for this scene.">
+    <input type="hidden" name="visual_description" value="Clean animated Manim vector layout illustrating the concept.">
+    <button 
+      type="submit"
+      class="h-20 w-32 rounded-xl border border-dashed border-slate-800 hover:border-emerald-500/50 bg-slate-900/30 hover:bg-slate-900/70 text-slate-400 hover:text-emerald-400 flex flex-col items-center justify-center gap-1 transition-all text-xs font-medium">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+      Add Scene
+    </button>
+  </form>
+</div>

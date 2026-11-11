@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from vg.generate_voice import OpenRouterTTSProvider
-from vg.main import load_config
+from vg.core_utils import load_config
 from vg.research import OpenRouterLLMProvider
 from vg.scenes import (
     assemble_project,
