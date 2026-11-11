@@ -17,3 +17,5 @@ media/
 # macOS
 .DS_Store
 .hypothesis/
+.agents/
+skills-lock.json

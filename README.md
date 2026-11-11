@@ -1,150 +1,124 @@
-# VG — Engineering Video Generator
+# VG — Scene-Based Engineering Video Production Studio
 
-VG is a minimal Python command-line tool that turns a single topic string into
-a narrated technical explainer MP4.
+VG is a scene-based production system and visual studio that transforms complex technical topics into narrated, animated technical explainer videos using Manim and AI.
 
-By default, VG runs an **audio-first** pipeline so that animations are paced
-accurately to the narration audio:
+Instead of monolithic "one-shot" video generation that forces you to re-render the entire video when a single word or animation fails, VG splits videos into **discrete, independently renderable scenes**. You can inspect each scene's audio, video, narration, and code in a local web studio, edit or regenerate only what's needed, and stitch the final video seamlessly.
 
-Topic → Research → Voiceover (TTS) → **human audio approval** →
-Manim animation code generation (paced to audio) → preview render →
-**human video approval** → final full-quality render → FFmpeg assembly →
-final validation → `final.mp4`.
+---
 
-Two mandatory human gates exist: you must approve the synthesized voiceover,
-and you must approve the silent animation before final assembly.
+## Key Highlights
 
-*(VG can also run in video-first mode by passing `--no-audio-first`, where
-silent video is generated and approved before TTS is invoked).*
+- **Scene-Based Architecture**: Topics are broken into 3–6 focused scenes (15–30s each) with grounded web research, technical claims, and visual directives.
+- **Audio-First Precise Pacing**: Synthesizes narration audio first, measures exact duration down to milliseconds, and strictly constrains Manim code generation to fit the audio length.
+- **Minimal Local Web Studio**: Built with **FastAPI**, **HTMX**, **Alpine.js**, and **Tailwind CSS**. Zero npm/Node build steps, fast reactivity, and dark-mode UI.
+- **Surgical Mutations**: Change a single scene's narration or animation guidelines and re-render only that scene (`[⚡ Redo Both]`, `[🎤 Redo Voice]`, or `[🎬 Redo Video]`) without touching the rest of the video.
+- **Instant Final Assembly**: Concatenates individual scene clips (`clip.mp4`) into `final.mp4` using FFmpeg stream copy or clean re-encoding.
+
+---
+
+## Web Studio Overview
+
+Run `vg serve` to launch the local web studio at `http://127.0.0.1:8000`:
+
+- **Project Dashboard**: View all video projects, current status, scene counts, and create new explainer videos with topic, scene count, and visual guideline prompts.
+- **Interactive Timeline Strip**: Horizontal sequence of scene cards with real-time status badges (`draft`, `audio_ready`, `video_ready`, `approved`), duration meters, and "+ Add Scene" button.
+- **Split Scene Inspector**:
+  - **Media Preview**: Synced video player (`clip.mp4`) and standalone voiceover audio player (`audio.wav`) streamed directly via HTTP range requests.
+  - **Surgical Action Buttons**: One-click re-renders with live HTMX spinners for voice, video, or both.
+  - **Scripting & Pacing Meter**: Live word counter and estimated speaking duration (`Est. ~Xs`), editable visual descriptions, and scene-specific guidelines.
+  - **Manim Code Inspector**: Expandable view of the generated `animation.py` script for debugging and verification.
+  - **Scene Approval & Management**: Mark scenes as approved or delete unwanted scenes.
+- **Final Assembly Player**: One-click assembly stitches all scene clips into `final.mp4` and embeds a full preview player with a direct download button.
+
+---
 
 ## Requirements
 
 - Python 3.13 or later
-- [`uv`](https://docs.astral.sh/uv/) for dependency and environment management
-- Manim 0.22.0 (pinned; the renderer enforces this exact version)
-- An OpenRouter API key (used for LLM research, Manim code generation, TTS, and optional thumbnail/description generation)
-- **FFmpeg must be installed and available on your `PATH`.** It is not managed
-  by `uv`; install it with your system package manager (for example
-  `brew install ffmpeg` on macOS or `apt install ffmpeg` on Debian/Ubuntu).
-  Its availability is verified at runtime before any FFmpeg-dependent command.
+- [`uv`](https://docs.astral.sh/uv/) package manager
+- **FFmpeg & FFprobe**: Must be installed and available on your system `PATH` (e.g., `sudo apt install ffmpeg` or `brew install ffmpeg`).
+- Manim 0.22.0 (managed automatically via `pyproject.toml`)
+- OpenRouter API key (supports Claude 3.5/3.7 Sonnet, ElevenLabs TTS, OpenAI TTS, etc.)
+
+---
 
 ## Setup
 
-Install the dependencies into a managed virtual environment:
+1. **Install dependencies**:
+   ```bash
+   uv sync
+   ```
 
-```bash
-uv sync
-```
+2. **Configure environment**:
+   ```bash
+   cp .env.example .env
+   # Edit .env and configure your OPENROUTER_API_KEY, LLM_MODEL, and TTS settings
+   ```
 
-Then copy the example environment file and fill in your values:
+All configuration settings are documented in [`.env.example`](.env.example).
 
-```bash
-cp .env.example .env
-# edit .env — set OPENROUTER_API_KEY, LLM_MODEL, TTS_PROVIDER/MODEL/VOICE, etc.
-```
-
-Every configurable setting is documented in [`.env.example`](.env.example).
-
-## Pre-flight checks
-
-Before doing paid work, VG runs two preconditions and fails early with a clear
-message if either does not pass:
-
-1. **OpenRouter web-browsing probe** — a minimal web-search request confirms
-   the configured LLM model can browse the live web and returns at least one
-   citation. This runs before any paid research call (and during a dry run).
-2. **FFmpeg availability** — `ffmpeg` and `ffprobe` must resolve on `PATH`
-   (verified via `ffmpeg -version` / `ffprobe -version`) within 5 seconds. If
-   FFmpeg is missing, VG stops before starting any video assembly work.
-
-You can validate configuration and run both pre-flight checks without making
-paid calls or executing generated code by using dry-run mode (set `DRY_RUN=true`
-in `.env`).
+---
 
 ## Usage
 
-### Full pipeline
+### 1. Launch the Web Studio (Recommended)
+
+Start the local server:
 
 ```bash
-# Produce video using the default audio-first pipeline (includes both human approval gates)
-uv run vg produce --topic "How a Kalman filter works"
-
-# Run with custom animation guidelines (file path or prompt string)
-uv run vg produce --topic "How a Kalman filter works" --guidelines "Use dark theme and high contrast"
-
-# Use legacy video-first pipeline
-uv run vg produce --topic "How a Kalman filter works" --no-audio-first
-
-# Assembly controls (optional overrides)
-uv run vg produce --topic "How a Kalman filter works" \
-  --audio-speed 0.95 \
-  --sync-mode stretch \
-  --no-interactive
+vg serve
+# or with auto-reload and custom port:
+vg serve --port 8000 --reload
 ```
 
-`produce` command options:
-- `--topic`: The subject to explain (required).
-- `--guidelines`: Custom prompt guidelines or file path for Manim animation code generation.
-- `--audio-first` / `--no-audio-first`: Voiceover-first with duration-paced animation (default: `--audio-first`).
-- `--audio-speed`: Voiceover speed multiplier (`0.5` to `2.0`, e.g. `0.9` to slow down by 10%).
-- `--sync-mode`: Assembly sync strategy (`interactive`, `stretch`, `pad`, or `exact`).
-- `--no-interactive`: Disable interactive prompts during assembly.
+Then open **`http://127.0.0.1:8000`** in your browser.
 
-### Step-by-step & resuming
+### 2. Headless CLI Production
 
-Each run writes all intermediate artifacts under `artifacts/<job_id>/`, so
-expensive stages can be inspected and resumed. The per-stage commands reuse
-valid upstream artifacts already on disk:
+You can also run full scene-based production headlessly from the terminal:
 
 ```bash
-uv run vg research --topic "How a Kalman filter works"  # creates job: research.md, sources.json, script.json
-uv run vg render   --job-id <job-id>                    # generate animation.py + render video_silent.mp4
-uv run vg voice    --job-id <job-id>                    # synthesize voiceover.wav
-uv run vg assemble --job-id <job-id>                    # mux silent video + voiceover → final.mp4
+# Produce a 3-scene explainer video
+vg run --topic "How Bloom Filters Work" --scenes 3
+
+# Run fast low-resolution preview mode
+vg run --topic "How Bloom Filters Work" --scenes 3 --preview
 ```
 
-`assemble` muxes the rendered silent video with the generated voiceover and validates
-the result; because those inputs were approved when produced, it runs no additional gate.
+---
 
-### Thumbnails and YouTube descriptions
+## Project & Artifacts Layout
 
-VG includes commands to generate YouTube-ready metadata and thumbnails:
+Each project is stored under `artifacts/<job_id>/`:
 
-```bash
-# Generate 16:9 thumbnail image (requires THUMBNAIL_MODEL in .env)
-uv run vg thumbnail --job-id <job-id>
-uv run vg thumbnail --topic "How a Kalman filter works"
-
-# Generate Markdown description with timestamps (uses CONTENT_MODEL or CODE_LLM_MODEL)
-uv run vg description --job-id <job-id>
-uv run vg description --topic "How a Kalman filter works"
+```
+artifacts/20261111T103705Z-how-bloom-filters-work/
+├── project.json            # Master project state, global guidelines, scene manifest
+├── research.md             # Grounded research report and citations
+├── final.mp4               # Assembled final video
+└── scenes/
+    ├── scene-1/
+    │   ├── scene.json      # Metadata, title, narration text, duration, status
+    │   ├── audio.wav       # Synthesized voiceover audio (measured duration)
+    │   ├── animation.py    # Manim Python scene code paced to audio.wav
+    │   ├── video.mp4       # Rendered silent Manim video
+    │   └── clip.mp4        # Muxed scene clip (audio + video synced)
+    ├── scene-2/
+    │   └── ...
+    └── scene-3/
+        └── ...
 ```
 
-## Artifacts directory
-
-Each job directory (`artifacts/<job_id>/`) stores all stage outputs:
-
-| Artifact | Stage | Description |
-|---|---|---|
-| `research.md` | `research` | Markdown research notes and technical explanation |
-| `sources.json` | `research` | Grounded source references and citation URLs |
-| `script.json` | `research` | Structured storyboard scenes, narration, and visual descriptions |
-| `guidelines.txt` | `render` | (Optional) Custom animation styling guidelines |
-| `animation.py` | `render` | Generated Manim Python scene code |
-| `video_silent.mp4` | `render` | Rendered silent animation (1080p @ 30fps) |
-| `render_report.json`| `render` | Validation checks and render diagnostic report |
-| `voiceover.wav` | `voice` | Synthesized narration audio |
-| `voice_report.json` | `voice` | Voiceover metrics (duration, speech detection) |
-| `final.mp4` | `assemble` | Assembled, stream-validated explainer video |
-| `thumbnail.png` | `thumbnail` | (Optional) 16:9 AI-generated video thumbnail |
-| `description.md` | `description`| (Optional) YouTube description with timestamps and citations |
+---
 
 ## Testing
 
+Run unit tests and verification suites:
+
 ```bash
+# Run web app route tests and scene workflow tests
+uv run pytest vg/tests/test_scene_workflow.py vg/tests/test_web_app.py -v
+
+# Run the full test suite
 uv run pytest
 ```
-
-Unit and property-based tests mock all external calls and make zero paid API
-requests. A single integration test renders a known-good local Manim scene end
-to end; it is skipped automatically when FFmpeg is not available.
