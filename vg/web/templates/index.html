@@ -4,15 +4,15 @@
 
 {% block nav_actions %}
 <button 
-  @click="$dispatch('open-modal')" 
-  class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-sm flex items-center gap-1.5 shadow-sm transition-colors">
+  @click="modalOpen = true" 
+  class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-sm flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer">
   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
   New Video
 </button>
 {% endblock %}
 
 {% block content %}
-<div class="max-w-5xl mx-auto w-full px-6 py-8 flex-1" x-data="{ modalOpen: false }" @open-modal.window="modalOpen = true">
+<div class="max-w-5xl mx-auto w-full px-6 py-8 flex-1">
 
   <div class="flex items-center justify-between mb-8">
     <div>
@@ -70,14 +70,14 @@
   <!-- New Project Modal -->
   <div 
     x-show="modalOpen" 
+    x-cloak
     x-transition:enter="transition ease-out duration-200"
     x-transition:enter-start="opacity-0"
     x-transition:enter-end="opacity-100"
     x-transition:leave="transition ease-in duration-150"
     x-transition:leave-start="opacity-100"
     x-transition:leave-end="opacity-0"
-    class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
-    style="display: none;">
+    class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
     
     <div 
       @click.outside="modalOpen = false" 
