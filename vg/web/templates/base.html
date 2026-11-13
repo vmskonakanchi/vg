@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{% block title %}VG — Scene Studio{% endblock %}</title>
   
+  <!-- Typography: Space Grotesk & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -12,12 +17,36 @@
       darkMode: 'class',
       theme: {
         extend: {
+          fontFamily: {
+            sans: ['"Space Grotesk"', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
           colors: {
-            brand: {
-              50: '#f0fdf4',
-              500: '#22c55e',
-              600: '#16a34a',
-              700: '#15803d',
+            studio: {
+              950: '#090b0e', // Deep chalkboard base
+              900: '#11141a', // Workbench surfaces & gutter
+              850: '#171b23', // Elevated cards & drawers
+              800: '#1f242f', // Structural panels & hover states
+              750: '#272d3b', // Active borders & dividers
+              700: '#323a4b', // Hairline borders
+              600: '#465166', // Subtle frames
+            },
+            cadet: {
+              400: '#38bdf8', // Video & active vector accents
+              500: '#0ea5e9',
+              600: '#0284c7',
+            },
+            amber: {
+              400: '#fbbf24', // Audio & narration pacing
+              500: '#f59e0b',
+            },
+            emerald: {
+              400: '#34d399', // Approved scenes & assembly
+              500: '#10b981',
+            },
+            rose: {
+              400: '#fb7185', // Re-renders & destructive actions
+              500: '#f43f5e',
             }
           }
         }
@@ -25,35 +54,55 @@
     }
   </script>
 
-  <!-- HTMX -->
+  <!-- HTMX & Alpine.js -->
   <script src="https://unpkg.com/htmx.org@1.9.12"></script>
-  <!-- Alpine.js -->
   <script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
 
   <style>
-    /* Minimal scrollbar */
+    /* Custom scrollbar for precision editing */
     ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: #0f172a; }
-    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
-    ::-webkit-scrollbar-thumb:hover { background: #475569; }
+    ::-webkit-scrollbar-track { background: #090b0e; }
+    ::-webkit-scrollbar-thumb { background: #272d3b; border-radius: 2px; }
+    ::-webkit-scrollbar-thumb:hover { background: #38bdf8; }
+
     [x-cloak] { display: none !important; }
     .htmx-indicator { display: none; }
     .htmx-request .htmx-indicator { display: inline-flex; }
     .htmx-request.htmx-indicator { display: inline-flex; }
+
+    /* Technical grid canvas pattern */
+    .bg-grid-pattern {
+      background-image: radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+
+    /* Tabular figures for timecodes & counters */
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
   </style>
 </head>
-<body x-data="{ modalOpen: false }" @keydown.escape.window="modalOpen = false" class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased selection:bg-brand-500 selection:text-slate-950">
+<body x-data="{ modalOpen: false }" @keydown.escape.window="modalOpen = false" class="bg-studio-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased selection:bg-cadet-400/20 selection:text-cadet-400">
 
-  <!-- Top Navigation -->
-  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur px-6 py-3 flex items-center justify-between sticky top-0 z-50">
-    <div class="flex items-center gap-3">
-      <a href="/" class="flex items-center gap-2 group">
-        <div class="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-black text-sm group-hover:scale-105 transition-transform">
-          VG
+  <!-- Studio Masthead Navigation -->
+  <header class="border-b border-studio-750 bg-studio-900/90 backdrop-blur-md px-6 py-3 flex items-center justify-between sticky top-0 z-50">
+    <div class="flex items-center gap-4">
+      <a href="/" class="flex items-center gap-2.5 group">
+        <!-- Manim / Vector Optical Diamond Mark -->
+        <div class="w-8 h-8 rounded-md bg-studio-800 border border-studio-700 flex items-center justify-center text-cadet-400 group-hover:border-cadet-400/70 group-hover:bg-cadet-400/10 transition-all">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 2L2 12l10 10 10-12L12 2z" />
+            <circle cx="12" cy="12" r="3" fill="currentColor" fill-opacity="0.3" />
+          </svg>
         </div>
-        <span class="font-bold tracking-tight text-slate-100 text-lg">Scene Studio</span>
+        <div class="flex items-baseline gap-2">
+          <span class="font-bold tracking-tight text-slate-100 text-base">VG</span>
+          <span class="text-xs text-slate-400 font-medium">Scene Studio</span>
+        </div>
       </a>
-      <span class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">v2.0</span>
+      <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-studio-800 text-slate-400 border border-studio-700/80">
+        v2.0
+      </span>
     </div>
 
     <div class="flex items-center gap-3">
@@ -61,8 +110,8 @@
     </div>
   </header>
 
-  <!-- Main Content -->
-  <main class="flex-1 flex flex-col">
+  <!-- Main Studio Workspace -->
+  <main class="flex-1 flex flex-col bg-studio-950">
     {% block content %}{% endblock %}
   </main>
 

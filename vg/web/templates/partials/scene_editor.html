@@ -1,72 +1,75 @@
 <div class="space-y-6 max-w-7xl mx-auto">
 
-  <!-- Header Bar -->
-  <div class="flex items-center justify-between pb-4 border-b border-slate-800/80">
+  <!-- Scene Control Bar -->
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-studio-750 gap-4">
     <div class="flex items-center gap-3">
-      <span class="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-400 font-mono text-xs font-bold border border-emerald-500/20">
+      <span class="px-2.5 py-1 rounded bg-studio-800 text-cadet-400 font-mono text-xs font-bold border border-studio-700">
         SCENE {{ scene.order }}
       </span>
-      <h2 class="text-xl font-bold text-slate-100">{{ scene.title }}</h2>
-      <span class="text-xs px-2 py-0.5 rounded-full font-mono font-medium
-        {% if scene.status == 'approved' %}bg-emerald-500/20 text-emerald-400 border border-emerald-500/30
-        {% elif scene.status == 'video_ready' %}bg-indigo-500/20 text-indigo-400 border border-indigo-500/30
-        {% elif scene.status == 'audio_ready' %}bg-purple-500/20 text-purple-400 border border-purple-500/30
-        {% else %}bg-slate-800 text-slate-400 border border-slate-700{% endif %}">
+      <h2 class="text-xl font-bold tracking-tight text-slate-100">{{ scene.title }}</h2>
+      <span class="text-xs px-2.5 py-0.5 rounded font-mono font-medium
+        {% if scene.status == 'approved' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30
+        {% elif scene.status == 'video_ready' %}bg-cadet-500/15 text-cadet-400 border border-cadet-500/30
+        {% elif scene.status == 'audio_ready' %}bg-amber-500/15 text-amber-400 border border-amber-500/30
+        {% elif scene.status == 'failed' %}bg-rose-500/15 text-rose-400 border border-rose-500/30
+        {% else %}bg-studio-800 text-slate-400 border border-studio-700{% endif %}">
         {{ scene.status }}
       </span>
     </div>
 
-    <!-- Scene Header Actions -->
+    <!-- Scene Actions -->
     <div class="flex items-center gap-2">
-      <!-- Approve Button -->
+      <!-- Approve Scene Button -->
       {% if scene.status != 'approved' %}
       <button 
         hx-post="/api/projects/{{ project.job_id }}/scenes/{{ scene.scene_id }}/approve"
         hx-target="#scene-inspector"
-        class="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-400 hover:text-white border border-emerald-500/30 font-medium text-xs flex items-center gap-1.5 transition-all">
-        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+        class="px-3 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500 text-emerald-400 hover:text-studio-950 border border-emerald-500/40 font-mono font-semibold text-xs flex items-center gap-1.5 transition-all cursor-pointer">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
         Approve Scene
       </button>
       {% else %}
-      <span class="px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold text-xs flex items-center gap-1.5">
-        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+      <span class="px-3 py-1.5 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-mono font-semibold text-xs flex items-center gap-1.5">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
         Approved
       </span>
       {% endif %}
 
-      <!-- Delete Button -->
+      <!-- Delete Scene -->
       <button 
         hx-delete="/api/projects/{{ project.job_id }}/scenes/{{ scene.scene_id }}"
-        hx-confirm="Are you sure you want to delete Scene {{ scene.order }}: '{{ scene.title }}'?"
-        class="px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/30 text-xs font-medium transition-all"
+        hx-confirm="Delete Scene {{ scene.order }}: '{{ scene.title }}'? This cannot be undone."
+        class="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/30 transition-all cursor-pointer"
         title="Delete Scene">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
       </button>
     </div>
   </div>
 
-  <!-- Two Column Workspace Grid -->
+  <!-- Dual Workspace: Media Viewport (Left) & Script Directives (Right) -->
   <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
 
-    <!-- Left Column: Media Players & Surgical Actions (5 cols) -->
+    <!-- Left Column: Video Preview, Audio Soundstage & Surgical Pipeline (5 cols) -->
     <div class="lg:col-span-5 space-y-4">
 
-      <!-- Video Preview Card -->
-      <div class="rounded-2xl border border-slate-800 bg-slate-900/50 p-4">
-        <div class="flex items-center justify-between text-xs text-slate-400 mb-2.5">
-          <span class="font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-            <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
-            Scene Preview Clip
+      <!-- Viewport Card -->
+      <div class="rounded-lg border border-studio-750 bg-studio-900/80 p-4">
+        <div class="flex items-center justify-between text-xs font-mono text-slate-400 mb-2.5">
+          <span class="text-slate-200 flex items-center gap-1.5 font-semibold">
+            <svg class="w-3.5 h-3.5 text-cadet-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+            Scene Preview Monitor
           </span>
           {% if has_clip %}
-          <span class="text-emerald-400 font-mono text-[11px] font-medium">Synced (Video + Audio)</span>
+          <span class="text-cadet-400 text-[11px]">Synced (AV)</span>
           {% elif has_video %}
-          <span class="text-amber-400 font-mono text-[11px] font-medium">Video Only (No Audio)</span>
+          <span class="text-amber-400 text-[11px]">Video Only</span>
+          {% else %}
+          <span class="text-slate-400 text-[11px]">No Video</span>
           {% endif %}
         </div>
 
         {% if has_clip %}
-        <div class="relative rounded-xl overflow-hidden bg-black border border-slate-800 aspect-video shadow-inner">
+        <div class="relative rounded overflow-hidden bg-black border border-studio-700 aspect-video shadow-inner">
           <video 
             controls 
             class="w-full h-full object-contain"
@@ -75,7 +78,7 @@
           </video>
         </div>
         {% elif has_video %}
-        <div class="relative rounded-xl overflow-hidden bg-black border border-slate-800 aspect-video shadow-inner">
+        <div class="relative rounded overflow-hidden bg-black border border-studio-700 aspect-video shadow-inner">
           <video 
             controls 
             class="w-full h-full object-contain"
@@ -84,48 +87,50 @@
           </video>
         </div>
         {% else %}
-        <div class="w-full aspect-video rounded-xl bg-slate-950 border border-dashed border-slate-800 flex flex-col items-center justify-center text-slate-400 p-6 text-center">
-          <div class="w-10 h-10 rounded-full bg-slate-900 flex items-center justify-center text-slate-400 mb-2">
+        <!-- Technical coordinate placeholder -->
+        <div class="w-full aspect-video rounded bg-studio-950 border border-dashed border-studio-700 flex flex-col items-center justify-center text-slate-400 p-6 text-center">
+          <div class="w-10 h-10 rounded bg-studio-900 border border-studio-750 flex items-center justify-center text-cadet-400 mb-2">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           </div>
-          <span class="text-xs font-medium text-slate-400">No clip rendered yet</span>
-          <span class="text-[11px] text-slate-400 mt-1">Generate audio and animation below</span>
+          <span class="text-xs font-mono font-medium text-slate-300">No clip rendered yet</span>
+          <span class="text-[11px] text-slate-400 mt-1">Generate narration audio then render Manim animation.</span>
         </div>
         {% endif %}
 
-        <!-- Audio Player Block -->
-        <div class="mt-3 pt-3 border-t border-slate-800/80">
-          <div class="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-            <span class="font-medium text-slate-300 flex items-center gap-1.5">
-              <svg class="w-3.5 h-3.5 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 100-6 3 3 0 000 6z"/></svg>
+        <!-- Audio Player Track -->
+        <div class="mt-3 pt-3 border-t border-studio-750">
+          <div class="flex items-center justify-between text-xs font-mono text-slate-400 mb-1.5">
+            <span class="text-slate-200 font-medium flex items-center gap-1.5">
+              <svg class="w-3.5 h-3.5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 100-6 3 3 0 000 6z"/></svg>
               Voiceover Audio
             </span>
             {% if scene.duration_s %}
-            <span class="font-mono text-emerald-400 font-semibold">{{ "%.2f" | format(scene.duration_s) }}s</span>
+            <span class="text-amber-400 font-semibold tabular-nums">{{ "%.2f" | format(scene.duration_s) }}s</span>
             {% else %}
-            <span class="text-slate-400 font-mono text-[11px]">Not synthesized</span>
+            <span class="text-slate-400 text-[11px]">Not synthesized</span>
             {% endif %}
           </div>
 
           {% if has_audio %}
           <audio 
             controls 
-            class="w-full h-8 mt-1 rounded bg-slate-950" 
+            class="w-full h-8 mt-1 rounded bg-studio-950 border border-studio-750" 
             src="/media/{{ project.job_id }}/scenes/{{ scene.scene_id }}/audio.wav?v={{ scene.updated_at | replace(':', '') }}">
           </audio>
           {% else %}
-          <div class="text-[11px] text-slate-400 italic bg-slate-950/60 p-2 rounded border border-slate-800/60">
-            Audio has not been generated for this scene.
+          <div class="text-[11px] text-slate-400 italic bg-studio-950/70 p-2 rounded border border-studio-750 font-mono">
+            Audio has not been synthesized for this scene.
           </div>
           {% endif %}
         </div>
       </div>
 
-      <!-- Surgical Re-render Actions -->
-      <div class="rounded-2xl border border-slate-800 bg-slate-900/50 p-4">
-        <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
-          Surgical Re-renders
-        </h4>
+      <!-- Surgical Production Console -->
+      <div class="rounded-lg border border-studio-750 bg-studio-900/80 p-4">
+        <div class="flex items-center justify-between text-xs font-mono text-slate-400 mb-3">
+          <span class="text-slate-200 font-semibold">Surgical Re-renders</span>
+          <span class="text-[10px] text-slate-400">Targeted Pipeline</span>
+        </div>
         
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <!-- Redo All -->
@@ -133,25 +138,25 @@
             hx-post="/api/projects/{{ project.job_id }}/scenes/{{ scene.scene_id }}/redo_all"
             hx-target="#scene-inspector"
             hx-indicator="#spin-all"
-            class="px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs flex flex-col items-center justify-center gap-1 shadow-sm transition-all group">
+            class="p-2.5 rounded-md bg-studio-800 hover:bg-emerald-500/20 hover:border-emerald-500/50 border border-studio-700 text-slate-200 hover:text-emerald-300 text-xs flex flex-col items-center justify-center gap-1 transition-all cursor-pointer">
             <span id="spin-all" class="htmx-indicator">
-              <svg class="animate-spin w-4 h-4 text-white" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
+              <svg class="animate-spin w-3.5 h-3.5 text-emerald-400" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
             </span>
-            <span class="font-bold flex items-center gap-1">⚡ Redo All</span>
-            <span class="text-[10px] text-emerald-200 opacity-80">Voice + Video</span>
+            <span class="font-mono font-bold text-xs flex items-center gap-1">⚡ Redo All</span>
+            <span class="text-[10px] text-slate-400 font-mono">Audio + Video</span>
           </button>
 
-          <!-- Redo Audio Only -->
+          <!-- Redo Voice Only -->
           <button 
             hx-post="/api/projects/{{ project.job_id }}/scenes/{{ scene.scene_id }}/voice"
             hx-target="#scene-inspector"
             hx-indicator="#spin-audio"
-            class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-purple-900/30 hover:border-purple-500/40 border border-slate-700/80 text-slate-200 text-xs flex flex-col items-center justify-center gap-1 transition-all">
+            class="p-2.5 rounded-md bg-studio-800 hover:bg-amber-500/20 hover:border-amber-500/50 border border-studio-700 text-slate-200 hover:text-amber-300 text-xs flex flex-col items-center justify-center gap-1 transition-all cursor-pointer">
             <span id="spin-audio" class="htmx-indicator">
-              <svg class="animate-spin w-4 h-4 text-purple-400" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
+              <svg class="animate-spin w-3.5 h-3.5 text-amber-400" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
             </span>
-            <span class="font-bold flex items-center gap-1">🎤 Redo Voice</span>
-            <span class="text-[10px] text-slate-400">Audio Only</span>
+            <span class="font-mono font-bold text-xs flex items-center gap-1">🎤 Redo Voice</span>
+            <span class="text-[10px] text-slate-400 font-mono">Audio Only</span>
           </button>
 
           <!-- Redo Video Only -->
@@ -159,38 +164,38 @@
             hx-post="/api/projects/{{ project.job_id }}/scenes/{{ scene.scene_id }}/render"
             hx-target="#scene-inspector"
             hx-indicator="#spin-video"
-            class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-sky-900/30 hover:border-sky-500/40 border border-slate-700/80 text-slate-200 text-xs flex flex-col items-center justify-center gap-1 transition-all">
+            class="p-2.5 rounded-md bg-studio-800 hover:bg-cadet-500/20 hover:border-cadet-500/50 border border-studio-700 text-slate-200 hover:text-cadet-300 text-xs flex flex-col items-center justify-center gap-1 transition-all cursor-pointer">
             <span id="spin-video" class="htmx-indicator">
-              <svg class="animate-spin w-4 h-4 text-sky-400" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
+              <svg class="animate-spin w-3.5 h-3.5 text-cadet-400" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
             </span>
-            <span class="font-bold flex items-center gap-1">🎬 Redo Video</span>
-            <span class="text-[10px] text-slate-400">Match Audio</span>
+            <span class="font-mono font-bold text-xs flex items-center gap-1">🎬 Redo Video</span>
+            <span class="text-[10px] text-slate-400 font-mono">Sync to Audio</span>
           </button>
         </div>
       </div>
 
-      <!-- Collapsible Generated Manim Python Code -->
+      <!-- Generated Manim Python Code View -->
       {% if animation_code %}
-      <div x-data="{ open: false }" class="rounded-2xl border border-slate-800 bg-slate-900/40 overflow-hidden">
+      <div x-data="{ open: false }" class="rounded-lg border border-studio-750 bg-studio-900/80 overflow-hidden">
         <button 
           @click="open = !open" 
-          class="w-full px-4 py-3 text-left flex items-center justify-between text-xs font-semibold text-slate-300 hover:bg-slate-800/40 transition-colors">
+          class="w-full px-4 py-3 text-left flex items-center justify-between text-xs font-mono font-semibold text-slate-300 hover:bg-studio-800 transition-colors cursor-pointer">
           <span class="flex items-center gap-2">
-            <svg class="w-3.5 h-3.5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
-            View Generated Manim Code (animation.py)
+            <svg class="w-3.5 h-3.5 text-cadet-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
+            Manim Source (animation.py)
           </span>
           <svg class="w-4 h-4 text-slate-400 transition-transform" :class="open ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
         </button>
 
-        <div x-show="open" x-collapse class="p-3 border-t border-slate-800 bg-slate-950">
-          <pre class="text-[11px] font-mono text-slate-300 overflow-x-auto max-h-72 p-2 selection:bg-brand-500 selection:text-slate-950"><code>{{ animation_code }}</code></pre>
+        <div x-show="open" x-collapse class="p-3 border-t border-studio-750 bg-studio-950">
+          <pre class="text-[11px] font-mono text-slate-300 overflow-x-auto max-h-80 p-2 leading-relaxed selection:bg-cadet-500/20 selection:text-cadet-200"><code>{{ animation_code }}</code></pre>
         </div>
       </div>
       {% endif %}
 
     </div>
 
-    <!-- Right Column: Scene Scripting & Directives (7 cols) -->
+    <!-- Right Column: Scene Scripting & Visual Directives (7 cols) -->
     <div class="lg:col-span-7 space-y-4">
 
       <!-- Scene Form Card -->
@@ -198,7 +203,7 @@
         hx-post="/api/projects/{{ project.job_id }}/scenes/{{ scene.scene_id }}/edit" 
         hx-target="#scene-inspector"
         hx-indicator="#save-indicator"
-        class="rounded-2xl border border-slate-800 bg-slate-900/50 p-5 space-y-4"
+        class="rounded-lg border border-studio-750 bg-studio-900/80 p-5 space-y-4"
         x-data="{ 
           narration: `{{ scene.narration | replace('`', '\\`') }}`,
           get wordCount() {
@@ -209,16 +214,16 @@
           }
         }">
         
-        <div class="flex items-center justify-between pb-2 border-b border-slate-800/70">
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-            <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-            Scene Content & Narration
+        <div class="flex items-center justify-between pb-3 border-b border-studio-750">
+          <h3 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+            <svg class="w-4 h-4 text-cadet-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+            Scene Directives & Narration
           </h3>
           <button 
             type="submit" 
-            class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs flex items-center gap-1.5 shadow-sm transition-colors">
+            class="px-3.5 py-1.5 rounded-md bg-cadet-500 hover:bg-cadet-400 text-studio-950 font-bold text-xs font-mono flex items-center gap-1.5 shadow-sm transition-all cursor-pointer">
             <span id="save-indicator" class="htmx-indicator">
-              <svg class="animate-spin w-3.5 h-3.5 text-white" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
+              <svg class="animate-spin w-3.5 h-3.5 text-studio-950" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
             </span>
             Save Changes
           </button>
@@ -226,67 +231,73 @@
 
         <!-- Title Input -->
         <div>
-          <label class="block text-xs font-medium text-slate-400 mb-1">Scene Title</label>
+          <label class="block text-xs font-semibold text-slate-300 mb-1">
+            Scene Title
+          </label>
           <input 
             type="text" 
             name="title" 
             value="{{ scene.title }}" 
-            class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-100 font-semibold focus:outline-none focus:border-emerald-500 text-sm">
+            class="w-full px-3 py-2 rounded-md bg-studio-950 border border-studio-700 text-slate-100 font-semibold focus:outline-none focus:border-cadet-400 text-sm transition-colors">
         </div>
 
         <!-- Narration Text Area with Live Pacing Meter -->
         <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <label class="font-medium text-slate-400">Spoken Narration</label>
-            <div class="flex items-center gap-2 text-[11px] font-mono">
+          <div class="flex items-center justify-between text-xs mb-1.5 font-mono">
+            <label class="font-semibold text-slate-300">Spoken Voiceover Narration</label>
+            <div class="flex items-center gap-2 text-[11px]">
               <span class="text-slate-400"><span x-text="wordCount"></span> words</span>
-              <span>•</span>
-              <span class="text-emerald-400 font-semibold">Est. ~<span x-text="estimatedSeconds"></span>s</span>
+              <span>·</span>
+              <span class="text-amber-400 font-semibold tabular-nums">Est. ~<span x-text="estimatedSeconds"></span>s</span>
             </div>
           </div>
           <textarea 
             name="narration" 
             x-model="narration"
             rows="4" 
-            class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-emerald-500 text-sm leading-relaxed">{{ scene.narration }}</textarea>
-          <p class="text-[11px] text-slate-400 mt-1">
-            Tip: Keeping narration around 35–70 words yields concise 15–30s scenes with clear visuals.
+            class="w-full px-3 py-2 rounded-md bg-studio-950 border border-studio-700 text-slate-100 focus:outline-none focus:border-cadet-400 text-sm leading-relaxed transition-colors">{{ scene.narration }}</textarea>
+          <p class="text-[11px] text-slate-400 mt-1 font-mono">
+            Pacing guidance: 35–70 words produce a focused 15–30s animation segment.
           </p>
         </div>
 
         <!-- Visual Description -->
         <div>
-          <label class="block text-xs font-medium text-slate-400 mb-1">Visual Action & Illustration Target</label>
+          <label class="block text-xs font-semibold text-slate-300 mb-1">
+            Visual Illustration Target (Manim Directives)
+          </label>
           <textarea 
             name="visual_description" 
             rows="3" 
-            class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-emerald-500 text-sm leading-relaxed">{{ scene.visual_description }}</textarea>
+            class="w-full px-3 py-2 rounded-md bg-studio-950 border border-studio-700 text-slate-100 focus:outline-none focus:border-cadet-400 text-sm leading-relaxed transition-colors">{{ scene.visual_description }}</textarea>
         </div>
 
         <!-- Scene Specific Guidelines -->
         <div>
-          <label class="block text-xs font-medium text-slate-400 mb-1">Scene Guidelines & Overrides</label>
+          <label class="block text-xs font-semibold text-slate-300 mb-1">
+            Guidelines & Constraints <span class="text-slate-400 font-normal">(Optional)</span>
+          </label>
           <input 
             type="text" 
             name="guidelines" 
             value="{{ scene.guidelines }}" 
             placeholder="e.g. Use high-contrast blue for bit array, show pointer arrows..." 
-            class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-400 focus:outline-none focus:border-emerald-500 text-sm">
+            class="w-full px-3 py-2 rounded-md bg-studio-950 border border-studio-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cadet-400 text-sm transition-colors">
         </div>
 
       </form>
 
       <!-- Key Claims Card -->
       {% if scene.key_claims %}
-      <div class="rounded-2xl border border-slate-800 bg-slate-900/40 p-4">
-        <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
-          <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-          Key Technical Claims Checked
+      <div class="rounded-lg border border-studio-750 bg-studio-900/60 p-4">
+        <h4 class="text-xs font-mono font-semibold text-slate-300 mb-2 flex items-center gap-1.5">
+          <svg class="w-3.5 h-3.5 text-cadet-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          Technical Claims Checked
         </h4>
-        <ul class="space-y-1.5 text-xs text-slate-300">
+        <ul class="space-y-1.5 text-xs text-slate-300 font-mono">
           {% for claim in scene.key_claims %}
           <li class="flex items-start gap-2">
-            <span class="text-emerald-400 font-bold">•</span>
+            <span class="text-cadet-400 font-bold">•</span>
             <span>{{ claim }}</span>
           </li>
           {% endfor %}
